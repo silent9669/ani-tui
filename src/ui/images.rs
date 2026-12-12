@@ -99,8 +99,9 @@ impl Covers {
         }
         // An unanswered query (seen in tmux) leaves a thread reading input, so
         // the next keys are lost. This request is one every terminal answers,
-        // which lets that thread finish; a second reply is ignored.
-        if self.picker.capabilities().is_empty() {
+        // which lets that thread finish; a second reply is ignored. Not on
+        // Windows, where a reply can arrive as key presses.
+        if cfg!(unix) && self.picker.capabilities().is_empty() {
             print!("\x1b[5n");
             let _ = std::io::Write::flush(&mut std::io::stdout());
         }

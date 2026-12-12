@@ -320,6 +320,17 @@ async fn setup_saves_what_the_user_saw() {
     }
     press(&mut app, KeyCode::Char('y')).await; // posters
 
+    // A failed test video says why, on the setup screen.
+    app.video_tested(Err("no such output".into()));
+    assert!(screen_text(&mut app, 80, 24).contains("no such output"));
+    app.start_setup(
+        ProtocolType::Kitty,
+        Some(vec!["kitty".to_string(), "tct".to_string()]),
+    );
+    for answer in ['y', 'n', 'y', 'y'] {
+        press(&mut app, KeyCode::Char(answer)).await;
+    }
+
     // Kitty posters worked, so Kitty video is offered first.
     assert!(screen_text(&mut app, 80, 24).contains("(kitty)"));
     // The first output shows nothing, the second one works.
@@ -355,7 +366,7 @@ async fn a_plain_terminal_gets_ascii_only() {
     }
     assert!(screen_text(&mut app, 80, 24).contains("(ASCII art)"));
     press(&mut app, KeyCode::Char('y')).await;
-    assert!(screen_text(&mut app, 80, 24).contains("Videos need mpv"));
+    assert!(screen_text(&mut app, 80, 24).contains("needs mpv"));
     press(&mut app, KeyCode::Enter).await;
 
     assert_eq!(app.screen, Screen::Show);

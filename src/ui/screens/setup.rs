@@ -94,7 +94,7 @@ fn describe(setup: &Setup) -> (String, String) {
             )
         }
         Step::NoPlayer => (
-            format!("Videos need mpv: {INSTALL_MPV}"),
+            format!("Playing inside the terminal needs mpv: {INSTALL_MPV}"),
             "Enter continue".to_string(),
         ),
     }

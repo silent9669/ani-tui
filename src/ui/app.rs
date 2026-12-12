@@ -183,6 +183,8 @@ pub struct App {
     pub(super) setup_requested: bool,
     /// mpv output to show a test video with.
     pub(super) video_test: Option<String>,
+    /// Set when a new poster style may need the terminal's answer.
+    ask_terminal: bool,
     /// Old graphics stay on screen until it is cleared.
     pub(super) clear_screen: bool,
 
@@ -226,6 +228,7 @@ impl App {
             setup: None,
             setup_requested: false,
             video_test: None,
+            ask_terminal: false,
             clear_screen: false,
             info: HashMap::new(),
             focus: (String::new(), Instant::now()),
@@ -284,6 +287,10 @@ impl App {
                 let detected = self.covers.detect();
                 let outputs = Player::terminal_outputs(self.config.player.command.as_deref());
                 self.start_setup(detected, outputs);
+            }
+            if std::mem::take(&mut self.ask_terminal) {
+                let (posters, color) = (self.config.ui.posters(), self.theme.truecolor);
+                self.covers.set_mode(posters, color, true);
             }
             if std::mem::take(&mut self.clear_screen) {
                 self.wipe(terminal)?;
@@ -1056,8 +1063,9 @@ impl App {
         let (posters, color) = (self.config.ui.posters(), self.theme.truecolor);
         // Old graphics would stay behind after a change of poster style.
         self.clear_screen |= posters != self.covers.mode();
-        // Asking the terminal is safe here: only this thread reads its input.
-        self.covers.set_mode(posters, color, true);
+        self.covers.set_mode(posters, color, false);
+        // The event loop asks the terminal; tests have none to ask.
+        self.ask_terminal = true;
         // Results depend on which sources are on.
         self.search.sent.clear();
         self.save_config();

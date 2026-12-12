@@ -29,7 +29,7 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
         Screen::Search => search::draw(app, frame, header, body),
         Screen::Show => show::draw(app, frame, header, body),
         Screen::Settings => settings::draw(app, frame, header, body),
-        Screen::Setup => return setup::draw(app, frame, frame.area()),
+        Screen::Setup => setup::draw(app, frame, header.union(body)),
     }
     draw_status(app, frame, status);
     match app.overlay {
