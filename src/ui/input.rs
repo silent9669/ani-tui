@@ -104,13 +104,22 @@ const SHOW: &[Binding] = &[
     (&[End, Char('G')], "G", "Last", Action::Last),
     (&[Enter], "Enter", "Play", Action::Select),
     (&[Char('n')], "n", "Play the next episode", Action::Next),
-    (&[Tab], "Tab", "Next source", Action::Switch),
+    // Tab is where people look first for a language switch, and which
+    // subtitles an episode has is the choice made most often on this screen.
+    (
+        &[Tab],
+        "Tab",
+        "English or Vietnamese subtitles",
+        Action::Subtitles,
+    ),
     (
         &[BackTab],
         "Shift+Tab",
-        "Previous source",
-        Action::SwitchBack,
+        "The other subtitle language",
+        Action::Subtitles,
     ),
+    (&[Char('s')], "s", "Next source", Action::Switch),
+    (&[Char('S')], "S", "Previous source", Action::SwitchBack),
     (&[Char('v')], "v", "Subtitle language", Action::Subtitles),
     (&[Char('a')], "a", "Audio language", Action::Audio),
     (&[Char('z')], "z", "Quality", Action::Quality),

@@ -53,7 +53,7 @@ Press `?` or `F1` on any screen for the full list.
 | Home | `Enter` resume · `o` episodes · `/` search · `Tab` favorites · `p` layout |
 | Search | `Tab` all / English / Vietnamese · `Enter` open |
 | Show | `h` `j` `k` `l` move · `[` `]` page · digits jump to episode |
-| Show | `Enter` play · `n` next · `Tab` source · `v` subtitles · `a` audio · `z` quality |
+| Show | `Enter` play · `n` next · `Tab` Eng/Viet subtitles · `s` source · `a` audio · `z` quality |
 | Show | `t` window or terminal · `w` watched · `f` favorite · `r` reload · `p` layout |
 
 ## Layouts

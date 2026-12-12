@@ -42,12 +42,21 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
         sources.push(Span::styled(favorite, app.theme.heading()));
     }
     let player = &app.config.player;
+    // The subtitle choice is the one Tab changes, so it is highlighted rather
+    // than sitting in the same grey run as the audio and quality.
+    let subtitles = Line::from(vec![
+        Span::styled(" Subs ", app.theme.dim()),
+        Span::styled(
+            match player.subtitles {
+                SubtitleLanguage::English => " EN ",
+                SubtitleLanguage::Vietnamese => " VI ",
+            },
+            app.theme.selected(),
+        ),
+        Span::styled("  Tab to switch", app.theme.dim()),
+    ]);
     let choices = format!(
-        "Subs {} {dot} Audio {} {dot} {} {dot} {}",
-        match player.subtitles {
-            SubtitleLanguage::English => "EN",
-            SubtitleLanguage::Vietnamese => "VI",
-        },
+        "Audio {} {dot} {} {dot} {}",
         match player.audio {
             Audio::Japanese => "JA",
             Audio::English => "EN",
@@ -66,6 +75,7 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
     let mut lines: Vec<Line> = super::search::facts(app, &title).into_iter().collect();
     lines.push(Line::default());
     lines.push(Line::from(sources));
+    lines.push(subtitles);
     lines.push(Line::raw(choices));
     if layout != LayoutStyle::Compact {
         lines.push(Line::default());
