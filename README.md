@@ -12,7 +12,8 @@ A Netflix-inspired TUI (Terminal User Interface) for streaming anime.
   - Vietnamese: KKPhim, VSMov (Miruro also has Vietnamese subtitles)
 - Falls back to another source when one cannot play an episode
 - Pick subtitle language, audio (Japanese, English dub, Vietnamese) and quality
-- Cover art, episode grid, watch history, favorites
+- Cover art (graphics, half blocks, ASCII art or text only), episode grid, watch history, favorites
+- A first-run setup that checks what your terminal can show
 - Intro and outro skipping, autoplay of the next episode
 - Plays in an mpv or IINA window, or inside the terminal
 
@@ -56,6 +57,9 @@ ani-tui
 # Start with a search query
 ani-tui -q "Attack on Titan"
 
+# Run the terminal setup again, for example after changing terminals
+ani-tui --setup
+
 # Update the app
 ani-tui --update
 
@@ -84,7 +88,16 @@ While typing in search, letters are text; use `Ctrl+N`, `Ctrl+P` and `Ctrl+U` to
 
 ## Terminals
 
-Covers use the Kitty, iTerm2 or Sixel protocol when the terminal has it (Kitty, Ghostty, iTerm2, WezTerm, Warp), and colored half blocks elsewhere. Playback inside the terminal (`t`) uses Kitty graphics where available and text cells otherwise.
+The first start asks a few yes or no questions:
+
+1. Whether Unicode symbols, then Nerd Font icons, are readable
+2. Whether 24-bit color works
+3. Which way of drawing a picture looks right: Kitty, iTerm2 or Sixel graphics, half blocks, ASCII art, or none
+4. Whether a test video plays inside the terminal, if mpv is installed
+
+Run it again from Settings or with `ani-tui --setup`. Press `Esc` to skip.
+
+Playback inside the terminal (`t`) uses mpv: Kitty or Sixel graphics where they work, and colored text elsewhere.
 
 ## Documentation
 

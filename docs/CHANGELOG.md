@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Added
+- Terminal setup on first start, or with `--setup` and from Settings: symbols, Nerd Font icons, color, poster style and in-terminal video.
+- ASCII art and text-only posters, and an ASCII-only interface for terminals without Unicode.
+
+### Changed
+- Posters are centered, and the screens carry less text.
+
+### Fixed
+- Keys were lost after startup when the terminal did not answer the image query, as in tmux.
+- Turning cover images off still drew them.
 
 ## [4.0.0] - 2026-12-12
 ### Added
