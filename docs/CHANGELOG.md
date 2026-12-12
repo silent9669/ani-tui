@@ -6,16 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [4.0.0] - 2026-12-12
 ### Added
-- Miruro (English) and VSMov (Vietnamese) sources.
+- New interface: one search across all sources with results merged by show, an episode grid, cover art, settings and key help screens.
+- HiAnime (English), Miruro (English and Vietnamese subtitles) and VSMov (Vietnamese) sources.
+- English dub playback from Miruro and HiAnime.
+- Automatic fallback to another source when one cannot play an episode.
+- Watched marks, favorites, subtitle, audio and quality choices.
+- Playback inside the terminal, and IINA support on macOS.
+
+### Changed
+- Settings moved into the app and `config.toml` has a new layout (see `config.toml.example`). Watch history is kept.
+- `chafa` is no longer needed.
 
 ### Fixed
-- AniZone search and episode list after the site changed its page layout.
+- AniZone search, episode list and subtitles after the site changed.
 - MovieBox episode numbers for single-season titles with missing episodes. Resume points saved before this may be off for those titles.
 - Half episodes such as 1061.5 are no longer read as episode 10615.
+- A player that closed its connection could crash the progress tracker.
 
 ### Removed
-- AllAnime, AniDB, OPhim and Niniyo, whose services are gone. Watch history entries from them can no longer be played; search the title again in another source.
+- AllAnime, AniDB, OPhim and Niniyo, whose services are gone. Watch history entries from them are played from another source when the title is found.
 
 ## [3.9.0] - 2026-08-14
 ### Added

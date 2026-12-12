@@ -5,7 +5,7 @@
 param(
     [string]$InstallDir = "$env:LOCALAPPDATA\ani-tui",
     [switch]$SkipDependencies,
-    [switch]$SkipChafa
+    [switch]$SkipChafa # No longer used; kept so old commands still work.
 )
 
 $ErrorActionPreference = "Stop"
@@ -262,30 +262,6 @@ function Install-MpvPortable {
     return $mpvPath
 }
 
-function Install-Chafa {
-    if ($SkipChafa) {
-        return
-    }
-
-    if (Test-Command "chafa") {
-        Write-Status "[OK] chafa detected" "Green"
-        return
-    }
-
-    if (-not (Test-Command "winget")) {
-        Write-Status "[WARN] chafa not installed; image previews will use text fallback" "Yellow"
-        return
-    }
-
-    Write-Status "[..] Installing optional chafa image renderer" "Cyan"
-    & winget install --id hpjansson.chafa --exact --silent --accept-source-agreements --accept-package-agreements
-    if ($LASTEXITCODE -eq 0) {
-        Write-Status "[OK] chafa installed" "Green"
-    } else {
-        Write-Status "[WARN] chafa install returned exit code $LASTEXITCODE; continuing" "Yellow"
-    }
-}
-
 function Install-AniTui {
     Write-Status "[..] Downloading latest ani-tui release" "Cyan"
 
@@ -349,10 +325,6 @@ if (-not $mpvPath) {
 [Environment]::SetEnvironmentVariable("ANI_TUI_PLAYER", $mpvPath, "User")
 $env:ANI_TUI_PLAYER = $mpvPath
 Write-Status "[OK] ANI_TUI_PLAYER set to: $mpvPath" "Green"
-
-if (-not $SkipDependencies) {
-    Install-Chafa
-}
 
 Write-CmdWrapper
 

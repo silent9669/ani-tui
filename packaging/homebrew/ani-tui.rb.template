@@ -11,7 +11,6 @@ class AniTui < Formula
 
   depends_on "pkgconf" => :build
   depends_on "rust" => :build
-  depends_on "chafa"
   depends_on "mpv"
 
   on_linux do
