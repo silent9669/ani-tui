@@ -5,6 +5,7 @@
 
 [sources]
 miruro = true    # English and Vietnamese subtitles
+hianime = true   # English
 anizone = true   # English
 animegg = true   # English
 moviebox = true  # English

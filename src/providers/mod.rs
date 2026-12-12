@@ -1,5 +1,6 @@
 pub mod animegg;
 pub mod anizone;
+pub mod hianime;
 pub mod kkphim;
 pub mod miruro;
 pub mod moviebox;
@@ -80,6 +81,10 @@ pub trait AnimeProvider: Send + Sync {
     async fn search(&self, query: &str) -> Result<Vec<Anime>>;
     async fn get_episodes(&self, anime_id: &str) -> Result<Vec<Episode>>;
     async fn get_stream_url(&self, episode_id: &str) -> Result<StreamInfo>;
+    /// The English-dubbed stream, for sources that keep it separate.
+    async fn get_dubbed_stream_url(&self, _episode_id: &str) -> Result<StreamInfo> {
+        anyhow::bail!("{} has no separate dub", self.name())
+    }
 }
 
 #[derive(Clone)]
@@ -94,6 +99,10 @@ impl ProviderRegistry {
         // --- English Sources ---
         if config.sources.miruro {
             providers.push(Arc::new(miruro::MiruroProvider::new()));
+        }
+
+        if config.sources.hianime {
+            providers.push(Arc::new(hianime::HiAnimeProvider::new()));
         }
 
         if config.sources.anizone {

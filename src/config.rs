@@ -17,6 +17,7 @@ pub struct Config {
 #[serde(default)]
 pub struct SourcesConfig {
     pub miruro: bool,
+    pub hianime: bool,
     pub anizone: bool,
     pub animegg: bool,
     pub moviebox: bool,
@@ -28,6 +29,7 @@ impl Default for SourcesConfig {
     fn default() -> Self {
         Self {
             miruro: true,
+            hianime: true,
             anizone: true,
             animegg: true,
             moviebox: true,
@@ -38,9 +40,10 @@ impl Default for SourcesConfig {
 }
 
 impl SourcesConfig {
-    pub fn entries(&mut self) -> [(&'static str, &mut bool); 6] {
+    pub fn entries(&mut self) -> [(&'static str, &mut bool); 7] {
         [
             ("Miruro", &mut self.miruro),
+            ("HiAnime", &mut self.hianime),
             ("AniZone", &mut self.anizone),
             ("AnimeGG", &mut self.animegg),
             ("MovieBox", &mut self.moviebox),

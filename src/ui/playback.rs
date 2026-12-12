@@ -1,6 +1,6 @@
 //! Finding a playable stream, falling back to other sources of the same show.
 
-use crate::config::PlayerConfig;
+use crate::config::{Audio, PlayerConfig};
 use crate::player::PlayRequest;
 use crate::providers::{Anime, Episode, ProviderRegistry, StreamInfo};
 use crate::skip_times::SkipTime;
@@ -73,7 +73,15 @@ async fn stream(
             .find(|episode| episode.number == job.episode.number)
             .with_context(|| format!("no episode {}", job.episode.number))?
     };
-    let stream = provider.get_stream_url(&episode.id).await?;
+    let dubbed = if job.settings.audio == Audio::English {
+        provider.get_dubbed_stream_url(&episode.id).await.ok()
+    } else {
+        None
+    };
+    let stream = match dubbed {
+        Some(stream) => stream,
+        None => provider.get_stream_url(&episode.id).await?,
+    };
     anyhow::ensure!(!stream.video_url.is_empty(), "no stream");
     Ok((episode, stream))
 }

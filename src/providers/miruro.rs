@@ -133,9 +133,8 @@ impl MiruroProvider {
             .collect())
     }
 
-    /// Playable HLS streams in preference order: soft-subbed with an English
-    /// track first, then hard-subbed.
-    fn parse_streams(html: &str) -> Result<Vec<Candidate>> {
+    /// Playable HLS streams of the given track kinds, in preference order.
+    fn parse_streams(html: &str, kinds: &[&str]) -> Result<Vec<Candidate>> {
         let line = html
             .lines()
             .find(|line| line.contains("tracks:["))
@@ -145,15 +144,15 @@ impl MiruroProvider {
             .split_once("tracks:[")
             .context("STREAM_NOT_FOUND: Miruro page has no tracks")?;
         let tracks = tracks.split("],config:").next().unwrap_or(tracks);
-        let track =
-            Regex::new(r#"\{language:"(?P<code>en|vi)[^"]*",[^}]*?file:"(?P<url>https://[^"]+)""#)?;
+        let track = Regex::new(r#"\{language:"(?P<code>en|vi)[^"]*",(?P<rest>[^}]*)\}"#)?;
+        let file = Regex::new(r#"file:"(https://[^"]+)""#)?;
         let variable = Regex::new(r"subtitles:([a-z])[,}]")?;
         let server = Regex::new(
             r#"(?s)\{server:"[^"]*",(?:headers:\{(?P<headers>[^}]*)\},)?.*?streams:\[\{url:"(?P<url>https://[^"]+)",format:"hls""#,
         )?;
 
         let mut candidates = Vec::new();
-        for kind in ["ssub", "sub"] {
+        for &kind in kinds {
             let Some(start) = tracks.find(&format!("{{track:\"{kind}\"")) else {
                 continue;
             };
@@ -167,20 +166,29 @@ impl MiruroProvider {
                         listed.push_str(&capture[1]);
                     }
                 }
-                let mut subtitles: Vec<Subtitle> = Vec::new();
-                for found in track.captures_iter(&listed) {
-                    let language = if &found["code"] == "vi" {
-                        "Vietnamese"
-                    } else {
-                        "English"
-                    };
-                    if !subtitles.iter().any(|known| known.language == language) {
-                        subtitles.push(Subtitle {
-                            language: language.into(),
-                            url: found["url"].to_string(),
-                        });
-                    }
-                }
+                // One track per language; a default track beats signs-only ones.
+                let mut tracks: Vec<_> = track
+                    .captures_iter(&listed)
+                    .filter_map(|found| {
+                        let url = file.captures(&found["rest"])?[1].to_string();
+                        let language = if &found["code"] == "vi" {
+                            "Vietnamese"
+                        } else {
+                            "English"
+                        };
+                        let extra = !found["rest"].contains("default:true");
+                        Some((extra, language, url))
+                    })
+                    .collect();
+                tracks.sort_by_key(|(extra, language, _)| (*language, *extra));
+                tracks.dedup_by_key(|(_, language, _)| *language);
+                let subtitles: Vec<Subtitle> = tracks
+                    .into_iter()
+                    .map(|(_, language, url)| Subtitle {
+                        language: language.into(),
+                        url,
+                    })
+                    .collect();
                 if kind == "ssub" && subtitles.is_empty() {
                     continue;
                 }
@@ -248,11 +256,21 @@ impl AnimeProvider for MiruroProvider {
     }
 
     async fn get_stream_url(&self, episode_id: &str) -> Result<StreamInfo> {
+        self.stream(episode_id, &["ssub", "sub"]).await
+    }
+
+    async fn get_dubbed_stream_url(&self, episode_id: &str) -> Result<StreamInfo> {
+        self.stream(episode_id, &["dub"]).await
+    }
+}
+
+impl MiruroProvider {
+    async fn stream(&self, episode_id: &str, kinds: &[&str]) -> Result<StreamInfo> {
         let (anime_id, number) = episode_id
             .split_once('/')
             .context("Miruro episode ID is invalid")?;
         let html = self.watch_page(anime_id, number).await?;
-        for candidate in Self::parse_streams(&html)? {
+        for candidate in Self::parse_streams(&html, kinds)? {
             if !self.is_playlist(&candidate).await {
                 continue;
             }
@@ -299,10 +317,10 @@ mod tests {
     #[test]
     fn prefers_soft_subtitled_stream_with_hoisted_track() {
         let html = concat!(
-            r#"c[0]={language:"ar",file:"https://s/ar.vtt"};c[1]={language:"en",label:"English",file:"https://s/en.vtt"};c[2]={language:"vi",label:"Vietnamese",file:"https://s/vi.vtt"};"#,
+            r#"c[0]={language:"ar",file:"https://s/ar.vtt"};c[1]={language:"en",label:"Signs",file:"https://s/signs.vtt",default:false};c[3]={language:"en",label:"English",file:"https://s/en.vtt",default:true};c[2]={language:"vi",label:"Vietnamese",file:"https://s/vi.vtt"};"#,
             r#"tracks:[{track:"dub",providers:[]},{track:"ssub",providers:[{provider:"p",subtitles:c,servers:[{server:"s",headers:{Origin:"https://o",Referer:"https://o/"},embed:null,streams:[{url:"https://cdn/a.m3u8",format:"hls"}]}]}]}],config:{}"#,
         );
-        let streams = MiruroProvider::parse_streams(html).unwrap();
+        let streams = MiruroProvider::parse_streams(html, &["ssub", "sub"]).unwrap();
         assert_eq!(streams[0].url, "https://cdn/a.m3u8");
         assert_eq!(streams[0].referer.as_deref(), Some("https://o/"));
         assert_eq!(streams[0].subtitles.len(), 2);
