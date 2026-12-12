@@ -82,19 +82,22 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
         }
     };
     let image_height = if app.covers.enabled() {
-        super::poster_height(area.width).min(area.height.saturating_sub(4))
+        // The poster takes the room the caption does not need, so it fills the
+        // pane instead of sitting small in the middle of it.
+        super::poster_height(area.width).min(area.height.saturating_sub(5))
     } else {
         0
     };
     // The poster and its caption sit together in the middle of the pane.
-    let [image, text] = Layout::vertical([Constraint::Length(image_height), Constraint::Length(4)])
+    let [image, text] = Layout::vertical([Constraint::Length(image_height), Constraint::Length(5)])
         .flex(Flex::Center)
         .areas(area);
     app.covers.render(frame, image, &cover);
     frame.render_widget(
         Paragraph::new(vec![
             Line::default(),
-            Line::styled(title, app.theme.heading()),
+            Line::styled(title, app.theme.title()),
+            Line::default(),
             Line::styled(detail, app.theme.dim()),
         ])
         .centered()

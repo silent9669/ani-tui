@@ -113,7 +113,10 @@ impl Player {
         cmd.arg(format!("--vo={video_output}"));
         cmd.arg("--force-window=no");
         cmd.arg("--msg-level=all=no");
-        cmd.arg("--term-osd-bar");
+        // No `--term-osd-bar`: redrawing the progress bar over the video cost
+        // about 7 ms a frame in testing, close to half the budget at 60 fps.
+        // The bar in the status line, which reads from the same IPC, is enough.
+        cmd.arg("--osd-level=0");
         let child = cmd.spawn().context("Failed to start mpv")?;
         let ranges = request.skip_times.clone();
         let status =

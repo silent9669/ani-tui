@@ -70,6 +70,18 @@ async fn main() -> anyhow::Result<()> {
                     stream.qualities,
                     stream.use_curl
                 );
+                // The headers decide whether segments load at all on CDNs that
+                // check them, so a stream without any is worth seeing.
+                let mut names: Vec<&str> = stream.headers.keys().map(String::as_str).collect();
+                names.sort_unstable();
+                println!(
+                    "    HEADERS: {}",
+                    if names.is_empty() {
+                        "none".to_string()
+                    } else {
+                        names.join(", ")
+                    }
+                );
                 for s in &stream.subtitles {
                     println!("    SUB: {} -> {}", s.language, s.url);
                 }

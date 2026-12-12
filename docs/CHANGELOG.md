@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.1.3] - 2026-12-12
+### Fixed
+- The home screen's poster was small and its title was plain text. The poster
+  now fills its pane and the title is set apart, matching the show screen.
+- The terminal progress bar drew over the video every frame and cost about 7 ms
+  per frame in testing, close to half of a 60 fps budget. It is no longer drawn;
+  the playback position is still shown in the status line.
+
+### Added
+- `provider_smoke` reports which request headers a stream carries. A stream
+  that loads but stalls is usually one whose CDN wants a `Referer` or
+  `User-Agent` on the segments, so this makes that visible.
+
 ## [4.1.2] - 2026-12-12
 ### Added
 - Two more layouts: **Wide** (poster and details on top, the episode list across
