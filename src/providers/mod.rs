@@ -1,11 +1,9 @@
-pub mod allanime;
-pub mod anidb;
 pub mod animegg;
 pub mod anizone;
 pub mod kkphim;
+pub mod miruro;
 pub mod moviebox;
-pub mod niniyo;
-pub mod ophim;
+pub mod vsmov;
 
 use crate::config::Config;
 use anyhow::Result;
@@ -87,45 +85,29 @@ impl ProviderRegistry {
         let mut providers: Vec<Arc<dyn AnimeProvider>> = Vec::new();
 
         // --- English Sources ---
-        // 1. AniZone
+        if config.sources.miruro {
+            providers.push(Arc::new(miruro::MiruroProvider::new()));
+        }
+
         if config.sources.anizone {
             providers.push(Arc::new(anizone::AniZoneProvider::new()));
         }
 
-        // 2. AniDB
-        if config.sources.anidb {
-            providers.push(Arc::new(anidb::AniDbProvider::new()));
-        }
-
-        // 3. AllAnime (Anime & Films)
-        if config.sources.allanime {
-            providers.push(Arc::new(allanime::AllAnimeProvider::new()));
-        }
-
-        // 4. AnimeGG
         if config.sources.animegg {
             providers.push(Arc::new(animegg::AnimeGgProvider::new()));
         }
 
-        // 5. MovieBox
         if config.sources.moviebox {
             providers.push(Arc::new(moviebox::MovieBoxProvider::new()));
         }
 
         // --- Vietnamese Sources ---
-        // 6. KKPhim
         if config.sources.kkphim {
             providers.push(Arc::new(kkphim::KkphimProvider::new()));
         }
 
-        // 7. OPhim
-        if config.sources.ophim {
-            providers.push(Arc::new(ophim::OphimProvider::new()));
-        }
-
-        // 8. Niniyo
-        if config.sources.niniyo {
-            providers.push(Arc::new(niniyo::NiniyoProvider::new()));
+        if config.sources.vsmov {
+            providers.push(Arc::new(vsmov::VsmovProvider::new()));
         }
 
         Self { providers }
@@ -168,6 +150,17 @@ impl ProviderRegistry {
 }
 
 pub fn parse_episode_number(name: &str) -> u32 {
+    // "1061.5" is a half episode, not episode 10615.
+    if name
+        .replace("Tập ", "")
+        .replace("Tap ", "")
+        .trim()
+        .parse::<f64>()
+        .is_ok_and(|n| n.fract() != 0.0)
+    {
+        return 0;
+    }
+
     let mut ep_num = name
         .replace("Tập ", "")
         .replace("Tap ", "")

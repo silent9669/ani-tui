@@ -3,7 +3,7 @@ use crate::db::Database;
 use crate::image::ImagePipeline;
 use crate::metadata::{EnrichedAnime, MetadataCache};
 use crate::player::Player;
-use crate::providers::{AnimeProvider, Episode, ProviderRegistry};
+use crate::providers::{Episode, ProviderRegistry};
 use crate::ui::components::{LoadingSpinner, Toast};
 use crate::ui::image_renderer::ImageRenderer;
 use crate::ui::modern_components::{PreviewPanel, SearchOverlay, SplashScreen};
@@ -2673,18 +2673,12 @@ impl App {
             .unwrap_or(playback_episode_number);
 
         // Resolve stream and launch playback in the background, then surface the result on tick.
+        let registry = ProviderRegistry::new(&self.config);
         self.playback_worker = Some(tokio::spawn(async move {
-            let provider: Box<dyn AnimeProvider> = match provider_name.as_str() {
-                "AllAnime" => Box::new(crate::providers::allanime::AllAnimeProvider::new()),
-                "KKPhim" => Box::new(crate::providers::kkphim::KkphimProvider::new()),
-                "OPhim" => Box::new(crate::providers::ophim::OphimProvider::new()),
-                "AnimeGG" => Box::new(crate::providers::animegg::AnimeGgProvider::new()),
-                "MovieBox" => Box::new(crate::providers::moviebox::MovieBoxProvider::new()),
-                "AniDB" => Box::new(crate::providers::anidb::AniDbProvider::new()),
-                "Niniyo" => Box::new(crate::providers::niniyo::NiniyoProvider::new()),
-                "AniZone" => Box::new(crate::providers::anizone::AniZoneProvider::new()),
-                _ => anyhow::bail!("Provider {} is not available", provider_name),
-            };
+            let provider = registry
+                .get_provider(&provider_name)
+                .cloned()
+                .with_context(|| format!("Provider {} is not available", provider_name))?;
 
             let stream_info = provider
                 .get_stream_url(&episode_id)

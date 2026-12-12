@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Added
+- Miruro (English) and VSMov (Vietnamese) sources.
+
+### Fixed
+- AniZone search and episode list after the site changed its page layout.
+- MovieBox episode numbers for single-season titles with missing episodes. Resume points saved before this may be off for those titles.
+- Half episodes such as 1061.5 are no longer read as episode 10615.
+
+### Removed
+- AllAnime, AniDB, OPhim and Niniyo, whose services are gone. Watch history entries from them can no longer be played; search the title again in another source.
+
 ## [3.9.0] - 2026-08-14
 ### Added
 - 5 new providers: AniDB, AnimeGG, AniZone, MovieBox, and Niniyo — bringing the total to 8 streaming sources.

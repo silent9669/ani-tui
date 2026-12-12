@@ -18,13 +18,10 @@ pub struct Config {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourcesConfig {
     #[serde(default = "default_true")]
+    pub miruro: bool,
+
+    #[serde(default = "default_true")]
     pub anizone: bool,
-
-    #[serde(default = "default_true")]
-    pub anidb: bool,
-
-    #[serde(default = "default_true")]
-    pub allanime: bool,
 
     #[serde(default = "default_true")]
     pub animegg: bool,
@@ -36,10 +33,7 @@ pub struct SourcesConfig {
     pub kkphim: bool,
 
     #[serde(default = "default_true")]
-    pub ophim: bool,
-
-    #[serde(default = "default_true")]
-    pub niniyo: bool,
+    pub vsmov: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,14 +62,12 @@ fn default_theme() -> ThemeConfig {
 impl Default for SourcesConfig {
     fn default() -> Self {
         Self {
+            miruro: true,
             anizone: true,
-            anidb: true,
-            allanime: true,
             animegg: true,
             moviebox: true,
             kkphim: true,
-            ophim: true,
-            niniyo: true,
+            vsmov: true,
         }
     }
 }

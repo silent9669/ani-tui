@@ -19,7 +19,7 @@ async fn main() -> anyhow::Result<()> {
         let results = match provider.search("one piece").await {
             Ok(r) => r,
             Err(e) => {
-                println!("  SEARCH FAILED: {e}");
+                println!("  SEARCH FAILED: {e:#}");
                 continue;
             }
         };
@@ -38,7 +38,7 @@ async fn main() -> anyhow::Result<()> {
         let episodes = match provider.get_episodes(&top.id).await {
             Ok(e) => e,
             Err(e) => {
-                println!("  EPISODES FAILED: {e}");
+                println!("  EPISODES FAILED: {e:#}");
                 continue;
             }
         };
@@ -71,7 +71,7 @@ async fn main() -> anyhow::Result<()> {
                     println!("    SUB: {} -> {}", s.language, s.url);
                 }
             }
-            Err(e) => println!("  STREAM FAILED: {e}"),
+            Err(e) => println!("  STREAM FAILED: {e:#}"),
         }
     }
     Ok(())

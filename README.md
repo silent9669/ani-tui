@@ -9,7 +9,9 @@ A Netflix-inspired TUI (Terminal User Interface) for streaming anime.
 
 ## Features
 
-- 🎬 Stream anime and films from multiple sources (AllAnime, KKPhim, OPhim)
+- 🎬 Stream anime and films from multiple sources
+  - English: Miruro, AniZone, AnimeGG, MovieBox
+  - Vietnamese: KKPhim, VSMov
 - 🌐 Multiple subtitle languages supported (English, Vietnamese)
 - 🔍 Search and browse anime catalog
 - 📺 Continue watching from where you left off
@@ -23,6 +25,7 @@ A Netflix-inspired TUI (Terminal User Interface) for streaming anime.
 
 ```bash
 brew tap silent9669/tap
+brew trust silent9669/tap
 brew install ani-tui
 ```
 

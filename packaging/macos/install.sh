@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # macOS Installation Script for ani-tui
-# Usage: curl -fsSL https://raw.githubusercontent.com/silent9669/ani-tui/main/packaging/macos/install.sh | bash
+# Usage: curl -fsSL https://raw.githubusercontent.com/silent9669/ani-tui/master/packaging/macos/install.sh | bash
 
 set -euo pipefail
 

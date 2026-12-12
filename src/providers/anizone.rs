@@ -72,44 +72,38 @@ impl AniZoneProvider {
     }
 
     fn parse_search(html: &str) -> Result<Vec<Anime>> {
-        let card = Regex::new(
-            r#"(?s)anmTitles:\s*JSON\.parse\('.*?getTitle\(this\.anmTitles,\s*'(?P<title>[^']+)'\).*?wire:key="a-(?P<id>[A-Za-z0-9_-]+)".*?<img\s+src="(?P<cover>[^"]+)""#,
-        )?;
-        let episodes = Regex::new(r"(?P<count>[0-9,]+)\s+Eps")?;
-        let mut results = Vec::new();
-        for capture in card.captures_iter(html) {
-            let block_start = capture
-                .get(0)
-                .map(|value| value.start())
-                .unwrap_or_default();
-            let following = &html[block_start..html.len().min(block_start + 8_000)];
-            let total_episodes = episodes
-                .captures(following)
-                .and_then(|value| value.name("count"))
-                .and_then(|value| value.as_str().replace(',', "").parse().ok());
-            results.push(Anime {
-                id: capture["id"].to_string(),
-                provider: "AniZone".into(),
-                title: decode_html(&capture["title"]),
-                cover_url: capture["cover"].to_string(),
-                language: Language::English,
-                total_episodes,
-                synopsis: None,
-                anilist_id: None,
-            });
-        }
-        Ok(results)
+        // Results are an Alpine.js `items: JSON.parse('[…]')` list.
+        let payload = Regex::new(r"(?s)items:\s*JSON\.parse\('(?P<payload>.*?)'\)")?
+            .captures(html)
+            .and_then(|capture| capture.name("payload"))
+            .context("PROVIDER_UNAVAILABLE: AniZone search page layout changed")?;
+        let items = decode_player_payload(payload.as_str())?;
+        Ok(items
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                Some(Anime {
+                    id: item["slug"].as_str()?.to_string(),
+                    provider: "AniZone".into(),
+                    title: item["main_title"].as_str()?.to_string(),
+                    cover_url: item["cover"].as_str().unwrap_or_default().to_string(),
+                    language: Language::English,
+                    total_episodes: item["episode_count"]
+                        .as_u64()
+                        .and_then(|count| count.try_into().ok()),
+                    synopsis: None,
+                    anilist_id: None,
+                })
+            })
+            .collect())
     }
 
     fn regular_episode_count(html: &str) -> Result<u32> {
-        let pattern = Regex::new(
-            r#"Showing\s*<span[^>]*>[0-9,]+</span>\s*to\s*<span[^>]*>[0-9,]+</span>\s*of\s*<span[^>]*>(?P<count>[0-9,]+)</span>\s*results"#,
-        )?;
-        pattern
+        Regex::new(r"(?P<count>[0-9,]+) Episodes?</span>")?
             .captures(html)
-            .and_then(|capture| capture.name("count"))
-            .and_then(|value| value.as_str().replace(',', "").parse().ok())
-            .context("AniZone details returned no regular episode count")
+            .and_then(|capture| capture["count"].replace(',', "").parse().ok())
+            .context("AniZone details returned no episode count")
     }
 
     fn parse_stream(html: &str) -> Result<StreamInfo> {
@@ -287,17 +281,16 @@ mod tests {
 
     #[test]
     fn parses_search_episode_count_and_ass_playback() {
-        let search = r#"anmTitles: JSON.parse('{}'), get displayAnimeTitle() { return window.getTitle(this.anmTitles, 'One Piece'); } } wire:key="a-uyyyn4kf"><img src="https://anizone.to/images/anime/cover.jpg"><span>1176 Eps</span>"#;
+        let search = r#"items: JSON.parse('[{\u0022slug\u0022:\u0022uyyyn4kf\u0022,\u0022main_title\u0022:\u0022One Piece\u0022,\u0022cover\u0022:\u0022https://anizone.to/c.jpg\u0022,\u0022episode_count\u0022:1184}]'),"#;
         let results = AniZoneProvider::parse_search(search).unwrap();
         assert_eq!(results[0].id, "uyyyn4kf");
         assert_eq!(results[0].title, "One Piece");
-
-        let details = r#"Showing <span>1</span> to <span>36</span> of <span>1,173</span> results"#;
+        assert_eq!(results[0].total_episodes, Some(1184));
+        let details = r#"<span class="inline-block">1,173 Episodes</span>"#;
         assert_eq!(
             AniZoneProvider::regular_episode_count(details).unwrap(),
             1173
         );
-
         let playback = r#"<media-player src="https://cdn.example/master.m3u8"><track src=https://cdn.example/subtitles/signs_en.ass data-type="ass" kind="subtitles" label="English - Signs/Songs" srclang="en" /><track src=https://cdn.example/subtitles/full_en.ass data-type="ass" kind="subtitles" label="English - Full Subtitles" srclang="en" default />"#;
         let stream = AniZoneProvider::parse_stream(playback).unwrap();
         assert_eq!(stream.video_url, "https://cdn.example/master.m3u8");

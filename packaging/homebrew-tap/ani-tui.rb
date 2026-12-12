@@ -4,7 +4,7 @@ class AniTui < Formula
   url "https://github.com/silent9669/ani-tui/archive/refs/tags/v3.0.0.tar.gz"
   sha256 "7bb23bad293e0cbc019c33051140cc7c5d8575243644b8e3c8dad8deebf34bc0"
   license "MIT"
-  head "https://github.com/silent9669/ani-tui.git", branch: "main"
+  head "https://github.com/silent9669/ani-tui.git", branch: "master"
 
   depends_on arch: :x86_64
   depends_on macos: [
