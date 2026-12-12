@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MovieBox episode numbers for single-season titles with missing episodes. Resume points saved before this may be off for those titles.
 - Half episodes such as 1061.5 are no longer read as episode 10615.
 - A player that closed its connection could crash the progress tracker.
+- Security: the player log no longer goes to the shared temp directory, and cover downloads are limited in size.
 
 ### Removed
 - AllAnime, AniDB, OPhim and Niniyo, whose services are gone. Watch history entries from them are played from another source when the title is found.

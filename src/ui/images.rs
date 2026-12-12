@@ -121,23 +121,78 @@ async fn fetch(db: &Database, client: &reqwest::Client, url: &str) -> Option<Dyn
         Some(cached) => cached.data,
         None => {
             let response = client.get(url).send().await.ok()?.error_for_status().ok()?;
-            if response.content_length().unwrap_or(0) > MAX_BYTES as u64 {
-                return None;
-            }
-            let data = response.bytes().await.ok()?.to_vec();
-            if data.len() > MAX_BYTES {
-                return None;
-            }
+            let data = read_capped(response, MAX_BYTES).await?;
             let _ = db.cache_image(url, url, &data).await;
             data
         }
     };
-    tokio::task::spawn_blocking(move || {
-        image::load_from_memory(&data)
-            .ok()
-            .map(|image| image.thumbnail(600, 900))
-    })
-    .await
-    .ok()
-    .flatten()
+    tokio::task::spawn_blocking(move || decode(data))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Stops as soon as the body passes `cap`; a host need not announce its size.
+async fn read_capped(mut response: reqwest::Response, cap: usize) -> Option<Vec<u8>> {
+    let mut data = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if data.len() + chunk.len() > cap {
+            return None;
+        }
+        data.extend_from_slice(&chunk);
+    }
+    Some(data)
+}
+
+/// A small file can still claim enormous dimensions, so those are limited too.
+fn decode(data: Vec<u8>) -> Option<DynamicImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(data))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(6000);
+    limits.max_image_height = Some(6000);
+    reader.limits(limits);
+    Some(reader.decode().ok()?.thumbnail(600, 900))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn response(body: &'static [u8]) -> reqwest::Response {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = server.accept().await.unwrap();
+            let _ = socket.read(&mut [0; 1024]).await;
+            // No Content-Length: the end is where the connection closes.
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+                .await;
+            let _ = socket.write_all(body).await;
+        });
+        reqwest::get(url).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn oversized_covers_are_refused() {
+        let body = b"0123456789";
+        assert_eq!(
+            read_capped(response(body).await, 10).await.as_deref(),
+            Some(&body[..])
+        );
+        assert_eq!(read_capped(response(body).await, 9).await, None);
+
+        let png = |width| {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            DynamicImage::new_rgb8(width, 1)
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .unwrap();
+            bytes.into_inner()
+        };
+        assert!(decode(png(8)).is_some());
+        assert!(decode(png(6001)).is_none());
+    }
 }

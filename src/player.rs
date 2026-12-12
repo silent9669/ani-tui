@@ -43,6 +43,16 @@ fn open_ipc(path: &str) -> std::io::Result<Ipc> {
         .open(path)
 }
 
+/// A directory only this user writes to. In a shared temp directory another
+/// account could plant a link where the log is written.
+fn private_dir() -> std::path::PathBuf {
+    let Some(dirs) = directories::ProjectDirs::from("", "", "ani-tui") else {
+        return std::env::temp_dir();
+    };
+    let _ = std::fs::create_dir_all(dirs.cache_dir());
+    dirs.cache_dir().to_path_buf()
+}
+
 pub struct Player;
 
 impl Player {
@@ -130,7 +140,7 @@ impl Player {
     }
 
     pub fn log_path() -> std::path::PathBuf {
-        std::env::temp_dir().join("ani-tui-mpv.log")
+        private_dir().join("mpv.log")
     }
 
     fn prepare(
@@ -319,10 +329,13 @@ impl Player {
         );
         #[cfg(unix)]
         {
-            std::env::temp_dir()
-                .join(format!("{name}.sock"))
-                .display()
-                .to_string()
+            // macOS temp is per user and short enough for a socket path.
+            let directory = if cfg!(target_os = "macos") {
+                std::env::temp_dir()
+            } else {
+                private_dir()
+            };
+            directory.join(format!("{name}.sock")).display().to_string()
         }
         #[cfg(windows)]
         {
