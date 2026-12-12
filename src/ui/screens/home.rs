@@ -37,14 +37,10 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
             .history
             .iter()
             .map(|entry| {
-                let progress = if entry.total_seconds > 0 {
-                    format!(
-                        " · {}%",
-                        (entry.position_seconds * 100 / entry.total_seconds).min(100)
-                    )
-                } else {
-                    String::new()
-                };
+                let progress = (entry.position_seconds * 100)
+                    .checked_div(entry.total_seconds)
+                    .map(|percent| format!(" · {}%", percent.min(100)))
+                    .unwrap_or_default();
                 (
                     Line::raw(entry.title.clone()),
                     format!("Ep {}{progress}", entry.episode_number),
