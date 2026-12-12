@@ -180,10 +180,6 @@ impl AnimeProvider for VsmovProvider {
         Language::Vietnamese
     }
 
-    fn supported_languages(&self) -> Vec<String> {
-        vec!["🇻🇳".to_string()]
-    }
-
     async fn search(&self, query: &str) -> Result<Vec<Anime>> {
         let mut url = Url::parse(&format!("{BASE_URL}/api/tim-kiem"))?;
         url.query_pairs_mut()
@@ -199,6 +195,7 @@ impl AnimeProvider for VsmovProvider {
                     id: item["slug"].as_str()?.to_string(),
                     provider: "VSMov".into(),
                     title: item["name"].as_str()?.to_string(),
+                    alt_title: item["origin_name"].as_str().map(str::to_string),
                     cover_url: item["thumb_url"].as_str().unwrap_or_default().to_string(),
                     language: Language::Vietnamese,
                     total_episodes: None,

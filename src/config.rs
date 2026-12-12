@@ -3,60 +3,25 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct Config {
     #[serde(default)]
     pub sources: SourcesConfig,
-
     #[serde(default)]
-    pub prowlarr: Option<ProwlarrConfig>,
-
+    pub player: PlayerConfig,
     #[serde(default)]
-    pub theme: ThemeConfig,
+    pub ui: UiConfig,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct SourcesConfig {
-    #[serde(default = "default_true")]
     pub miruro: bool,
-
-    #[serde(default = "default_true")]
     pub anizone: bool,
-
-    #[serde(default = "default_true")]
     pub animegg: bool,
-
-    #[serde(default = "default_true")]
     pub moviebox: bool,
-
-    #[serde(default = "default_true")]
     pub kkphim: bool,
-
-    #[serde(default = "default_true")]
     pub vsmov: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProwlarrConfig {
-    pub url: String,
-    pub api_key: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ThemeConfig {
-    pub primary_color: String,
-    pub secondary_color: String,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn default_theme() -> ThemeConfig {
-    ThemeConfig {
-        primary_color: "#E50914".to_string(), // Netflix Red
-        secondary_color: "#ffffff".to_string(),
-    }
 }
 
 impl Default for SourcesConfig {
@@ -72,40 +37,148 @@ impl Default for SourcesConfig {
     }
 }
 
-impl Default for ThemeConfig {
+impl SourcesConfig {
+    pub fn entries(&mut self) -> [(&'static str, &mut bool); 6] {
+        [
+            ("Miruro", &mut self.miruro),
+            ("AniZone", &mut self.anizone),
+            ("AnimeGG", &mut self.animegg),
+            ("MovieBox", &mut self.moviebox),
+            ("KKPhim", &mut self.kkphim),
+            ("VSMov", &mut self.vsmov),
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum PlayerMode {
+    /// A separate mpv (or IINA) window.
+    #[default]
+    Window,
+    /// Video drawn inside this terminal.
+    Terminal,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Quality {
+    #[default]
+    Best,
+    Low,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
+pub enum Audio {
+    #[default]
+    #[serde(rename = "ja")]
+    Japanese,
+    #[serde(rename = "en")]
+    English,
+    #[serde(rename = "vi")]
+    Vietnamese,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
+pub enum SubtitleLanguage {
+    #[default]
+    #[serde(rename = "en")]
+    English,
+    #[serde(rename = "vi")]
+    Vietnamese,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PlayerConfig {
+    pub mode: PlayerMode,
+    /// Player executable, e.g. "mpv" or "/Applications/IINA.app/Contents/MacOS/iina-cli".
+    pub command: Option<String>,
+    pub quality: Quality,
+    pub audio: Audio,
+    pub subtitles: SubtitleLanguage,
+    pub autoplay_next: bool,
+    pub skip_intro: bool,
+}
+
+impl Default for PlayerConfig {
     fn default() -> Self {
-        default_theme()
+        Self {
+            mode: PlayerMode::default(),
+            command: None,
+            quality: Quality::default(),
+            audio: Audio::default(),
+            subtitles: SubtitleLanguage::default(),
+            autoplay_next: true,
+            skip_intro: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct UiConfig {
+    pub images: bool,
+    pub accent: String,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            images: true,
+            accent: "#e50914".into(),
+        }
     }
 }
 
 impl Config {
     pub fn load() -> Result<Self> {
-        let config_path = Self::get_config_path()?;
-        if !config_path.exists() {
+        Self::load_from(&Self::get_config_path()?)
+    }
+
+    pub fn load_from(path: &std::path::Path) -> Result<Self> {
+        if !path.exists() {
             return Ok(Self::default());
         }
-
-        let content = std::fs::read_to_string(config_path).context("Failed to read config file")?;
+        let content = std::fs::read_to_string(path).context("Failed to read config file")?;
         toml::from_str(&content).context("Failed to parse config file")
     }
 
-    pub fn save(&self) -> Result<()> {
-        let config_path = Self::get_config_path()?;
-        let parent = config_path.parent().context("Invalid config path")?;
+    pub fn save_to(&self, path: &std::path::Path) -> Result<()> {
+        let parent = path.parent().context("Invalid config path")?;
         std::fs::create_dir_all(parent).context("Failed to create config directory")?;
-
         let content = toml::to_string_pretty(self).context("Failed to serialize config")?;
-        std::fs::write(config_path, content).context("Failed to write config file")
+        std::fs::write(path, content).context("Failed to write config file")
     }
 
     pub fn get_config_path() -> Result<PathBuf> {
-        let proj_dirs = ProjectDirs::from("com", "silent9669", "ani-tui")
+        let dirs = ProjectDirs::from("com", "silent9669", "ani-tui")
             .context("Failed to get config directory")?;
-        Ok(proj_dirs.config_dir().join("config.toml"))
+        Ok(dirs.config_dir().join("config.toml"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_config_files_still_load() {
+        let config: Config = toml::from_str(
+            "[sources]\nallanime = true\nkkphim = false\n[theme]\nprimary_color = \"#fff\"\nsecondary_color = \"#000\"\n[player]\ndefault = \"mpv\"\n",
+        )
+        .unwrap();
+        assert!(!config.sources.kkphim);
+        assert!(config.sources.miruro);
+        assert_eq!(config.player, PlayerConfig::default());
     }
 
-    pub fn validate(&self) -> Result<()> {
-        // Config validation - all providers now work without external dependencies
-        Ok(())
+    #[test]
+    fn settings_survive_a_round_trip() {
+        let mut config = Config::default();
+        config.player.mode = PlayerMode::Terminal;
+        config.player.audio = Audio::Vietnamese;
+        let text = toml::to_string_pretty(&config).unwrap();
+        assert_eq!(toml::from_str::<Config>(&text).unwrap(), config);
     }
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 #[derive(Parser)]
 #[command(name = "ani-tui")]
-#[command(about = "A Netflix-inspired TUI for anime streaming")]
+#[command(about = "Watch anime from the terminal")]
 #[command(version)]
 struct Cli {
     /// Search query to start with
@@ -47,9 +47,16 @@ async fn main() -> Result<()> {
         return handle_self_update().await;
     }
 
-    let config = Config::load()?;
+    let config_path = cli.config.map(std::path::PathBuf::from);
+    let config = match &config_path {
+        Some(path) => Config::load_from(path)?,
+        None => Config::load()?,
+    };
     let db = Arc::new(ani_tui::db::Database::new().await?);
     let mut app = App::new(config, db).await?;
+    if let Some(path) = config_path {
+        app.set_config_path(path);
+    }
 
     if let Some(query) = cli.query {
         app.set_initial_search(query);

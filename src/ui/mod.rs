@@ -1,13 +1,17 @@
-pub mod app;
-pub mod ascii_art;
-pub mod components;
-pub mod image_display;
-pub mod image_renderer;
-pub mod modern_components;
-pub mod player_controller;
-pub mod screens;
+//! Terminal interface.
+//!
+//! `app` holds the state and reacts to messages from background tasks,
+//! `input` maps keys to actions, `playback` starts videos and `screens` draw.
+
+mod app;
+mod images;
+mod input;
+mod library;
+mod playback;
+mod screens;
+mod theme;
 
 pub use app::App;
-pub use image_display::{clear_image, encode_image_for_display, supports_images, ImageProtocol};
-pub use image_renderer::{ImageRenderer, Protocol as ImageProtocol2};
-pub use player_controller::{ControlAction, EndScreenAction, PlayerController, PlayerState};
+
+#[cfg(test)]
+mod tests;

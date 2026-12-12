@@ -40,8 +40,10 @@ pub struct UpdateInfo {
 
 impl Database {
     pub async fn new() -> Result<Self> {
-        let db_path = Self::default_db_path()?;
+        Self::open(Self::default_db_path()?).await
+    }
 
+    pub async fn open(db_path: PathBuf) -> Result<Self> {
         // Ensure parent directory exists
         if let Some(parent) = db_path.parent() {
             tokio::fs::create_dir_all(parent).await?;
@@ -127,6 +129,16 @@ impl Database {
             [],
         )?;
 
+        // Episodes the user has finished or started
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS watched_episodes (
+                anime_id TEXT NOT NULL,
+                episode_number INTEGER NOT NULL,
+                PRIMARY KEY (anime_id, episode_number)
+            )",
+            [],
+        )?;
+
         // Indexes
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_watch_history_updated 
@@ -141,6 +153,34 @@ impl Database {
         )?;
 
         Ok(())
+    }
+
+    pub async fn mark_watched(&self, anime_id: &str, episode: u32) -> Result<()> {
+        let conn = self.conn.lock().await;
+        conn.execute(
+            "INSERT OR IGNORE INTO watched_episodes (anime_id, episode_number) VALUES (?1, ?2)",
+            params![anime_id, episode],
+        )?;
+        Ok(())
+    }
+
+    pub async fn unmark_watched(&self, anime_id: &str, episode: u32) -> Result<()> {
+        let conn = self.conn.lock().await;
+        conn.execute(
+            "DELETE FROM watched_episodes WHERE anime_id = ?1 AND episode_number = ?2",
+            params![anime_id, episode],
+        )?;
+        Ok(())
+    }
+
+    pub async fn watched_episodes(&self, anime_id: &str) -> Result<Vec<u32>> {
+        let conn = self.conn.lock().await;
+        let mut statement =
+            conn.prepare("SELECT episode_number FROM watched_episodes WHERE anime_id = ?1")?;
+        let episodes = statement
+            .query_map([anime_id], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(episodes)
     }
 
     pub async fn save_watch_history(&self, history: &WatchHistory) -> Result<()> {

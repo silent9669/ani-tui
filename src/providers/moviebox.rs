@@ -230,6 +230,7 @@ impl MovieBoxProvider {
                     id,
                     provider: "MovieBox".into(),
                     title,
+                    alt_title: None,
                     cover_url: subject["cover"]["url"]
                         .as_str()
                         .or_else(|| subject["coverUrl"].as_str())
@@ -257,10 +258,6 @@ impl AnimeProvider for MovieBoxProvider {
 
     fn language(&self) -> Language {
         Language::English
-    }
-
-    fn supported_languages(&self) -> Vec<String> {
-        vec!["en".into()]
     }
 
     async fn search(&self, query: &str) -> Result<Vec<Anime>> {

@@ -1,0 +1,148 @@
+//! Search across every source.
+
+use super::super::app::{App, Filter};
+use super::super::library::Title;
+use crate::providers::Language;
+use ratatui::{
+    layout::{Constraint, Layout, Rect},
+    text::{Line, Span},
+    widgets::{Paragraph, Wrap},
+    Frame,
+};
+
+pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
+    let filter = |label: &'static str, filter: Filter| {
+        let style = if app.filter == filter {
+            app.theme.selected()
+        } else {
+            app.theme.dim()
+        };
+        Span::styled(format!(" {label} "), style)
+    };
+    let mut content = vec![
+        filter("All", Filter::All),
+        filter("EN", Filter::Only(Language::English)),
+        filter("VI", Filter::Only(Language::Vietnamese)),
+        Span::raw("  / "),
+        Span::raw(app.search.query.clone()),
+        Span::styled("▏", app.theme.heading()),
+    ];
+    if app.search.waiting > 0 {
+        let total = app.registry.list_providers().len();
+        content.push(Span::styled(
+            format!(
+                "  {} {}/{total}",
+                super::spinner(app),
+                total.saturating_sub(app.search.waiting)
+            ),
+            app.theme.dim(),
+        ));
+    }
+    super::draw_header(app, frame, header, Line::from(content));
+
+    let visible: Vec<Title> = app.visible().into_iter().cloned().collect();
+    if visible.is_empty() {
+        if !app.search.sent.is_empty() && app.search.waiting == 0 {
+            frame.render_widget(Line::styled("No results", app.theme.dim()), body);
+        }
+        return;
+    }
+    let (list_area, preview) = super::with_preview(body);
+    let rows = visible
+        .iter()
+        .map(|title| {
+            let languages: Vec<String> = app
+                .languages(title)
+                .iter()
+                .map(Language::to_string)
+                .collect();
+            (Line::raw(title.name.clone()), languages.join(" "))
+        })
+        .collect();
+    super::list(app, frame, list_area, rows, app.search.selected);
+
+    if let (Some(area), Some(title)) = (preview, visible.get(app.search.selected)) {
+        let [image, text] =
+            Layout::vertical([Constraint::Percentage(55), Constraint::Min(0)]).areas(area);
+        app.covers.render(frame, image, title.cover_url());
+        frame.render_widget(
+            Paragraph::new(describe(app, title)).wrap(Wrap { trim: true }),
+            text,
+        );
+    }
+}
+
+/// Name, facts, sources and synopsis of a show.
+pub(super) fn describe<'a>(app: &App, title: &Title) -> Vec<Line<'a>> {
+    let info = app.info.get(&title.name).and_then(Option::as_ref);
+    let mut facts = Vec::new();
+    if let Some(score) = info.and_then(|info| info.rating) {
+        facts.push(format!("★ {:.1}", score as f64 / 10.0));
+    }
+    let episodes = title
+        .sources
+        .iter()
+        .filter_map(|anime| anime.total_episodes)
+        .max();
+    if let Some(episodes) = episodes {
+        facts.push(format!("{episodes} ep"));
+    }
+    if let Some(info) = info {
+        facts.extend(info.genres.iter().take(3).cloned());
+    }
+    let sources: Vec<&str> = title
+        .sources
+        .iter()
+        .map(|anime| anime.provider.as_str())
+        .collect();
+
+    let mut lines = vec![Line::styled(title.name.clone(), app.theme.heading())];
+    if !facts.is_empty() {
+        lines.push(Line::raw(facts.join(" · ")));
+    }
+    lines.push(Line::styled(sources.join(" · "), app.theme.dim()));
+    let synopsis = info
+        .and_then(|info| info.description.as_deref())
+        .or_else(|| title.sources.iter().find_map(|a| a.synopsis.as_deref()));
+    if let Some(synopsis) = synopsis {
+        lines.push(Line::default());
+        lines.extend(
+            plain_text(synopsis)
+                .lines()
+                .map(|l| Line::raw(l.to_string())),
+        );
+    }
+    lines
+}
+
+/// Synopses arrive with HTML tags and entities.
+fn plain_text(html: &str) -> String {
+    let html = html.replace("<br>", "\n").replace("<br />", "\n");
+    let mut text = String::new();
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag && (c == '\n' || !c.is_control()) => text.push(c),
+            _ => {}
+        }
+    }
+    text.replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+        .replace("\n\n\n", "\n\n")
+        .trim()
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn synopsis_markup_is_removed() {
+        assert_eq!(
+            super::plain_text("<p>A<br>B &amp; <i>C</i></p>"),
+            "A\nB & C"
+        );
+    }
+}

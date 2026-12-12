@@ -16,6 +16,9 @@ pub struct Anime {
     pub id: String,
     pub provider: String,
     pub title: String,
+    /// Original or romaji title, used to match the same show across sources.
+    #[serde(default)]
+    pub alt_title: Option<String>,
     pub cover_url: String,
     pub language: Language,
     pub total_episodes: Option<u32>,
@@ -69,13 +72,17 @@ impl std::fmt::Display for Language {
 pub trait AnimeProvider: Send + Sync {
     fn name(&self) -> &str;
     fn language(&self) -> Language;
-    fn supported_languages(&self) -> Vec<String>;
+    /// Every subtitle or dub language this source can serve.
+    fn languages(&self) -> Vec<Language> {
+        vec![self.language()]
+    }
 
     async fn search(&self, query: &str) -> Result<Vec<Anime>>;
     async fn get_episodes(&self, anime_id: &str) -> Result<Vec<Episode>>;
     async fn get_stream_url(&self, episode_id: &str) -> Result<StreamInfo>;
 }
 
+#[derive(Clone)]
 pub struct ProviderRegistry {
     providers: Vec<Arc<dyn AnimeProvider>>,
 }
@@ -113,31 +120,9 @@ impl ProviderRegistry {
         Self { providers }
     }
 
-    pub async fn search_all(&self, query: &str) -> Result<Vec<Anime>> {
-        let mut all_results = Vec::new();
-
-        for provider in &self.providers {
-            if let Ok(mut results) = provider.search(query).await {
-                all_results.append(&mut results);
-            }
-        }
-
-        Ok(all_results)
-    }
-
-    pub async fn search_filtered(&self, query: &str, languages: &[Language]) -> Result<Vec<Anime>> {
-        let mut all_results = Vec::new();
-
-        for provider in &self.providers {
-            // Only search providers that match the selected languages
-            if languages.contains(&provider.language()) {
-                if let Ok(mut results) = provider.search(query).await {
-                    all_results.append(&mut results);
-                }
-            }
-        }
-
-        Ok(all_results)
+    #[cfg(test)]
+    pub(crate) fn from_providers(providers: Vec<Arc<dyn AnimeProvider>>) -> Self {
+        Self { providers }
     }
 
     pub fn get_provider(&self, name: &str) -> Option<&Arc<dyn AnimeProvider>> {

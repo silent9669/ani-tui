@@ -87,6 +87,7 @@ impl AniZoneProvider {
                     id: item["slug"].as_str()?.to_string(),
                     provider: "AniZone".into(),
                     title: item["main_title"].as_str()?.to_string(),
+                    alt_title: None,
                     cover_url: item["cover"].as_str().unwrap_or_default().to_string(),
                     language: Language::English,
                     total_episodes: item["episode_count"]
@@ -225,10 +226,6 @@ impl AnimeProvider for AniZoneProvider {
 
     fn language(&self) -> Language {
         Language::English
-    }
-
-    fn supported_languages(&self) -> Vec<String> {
-        vec!["en".into()]
     }
 
     async fn search(&self, query: &str) -> Result<Vec<Anime>> {

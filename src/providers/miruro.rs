@@ -22,7 +22,7 @@ struct Candidate {
     url: String,
     referer: Option<String>,
     origin: Option<String>,
-    subtitle: Option<String>,
+    subtitles: Vec<Subtitle>,
 }
 
 impl Default for MiruroProvider {
@@ -99,6 +99,7 @@ impl MiruroProvider {
                     id: id.to_string(),
                     provider: "Miruro".into(),
                     title,
+                    alt_title: Self::field(item, "romaji"),
                     cover_url: Self::field(item, "cover_url").unwrap_or_default(),
                     language: Language::English,
                     total_episodes: episodes.captures(item).and_then(|c| c[1].parse().ok()),
@@ -144,9 +145,8 @@ impl MiruroProvider {
             .split_once("tracks:[")
             .context("STREAM_NOT_FOUND: Miruro page has no tracks")?;
         let tracks = tracks.split("],config:").next().unwrap_or(tracks);
-        let inline = Regex::new(
-            r#"language:"en(?:-[^"]+|g)?"[^}]*?file:"([^"]+)"|label:"English[^"]*"[^}]*?file:"([^"]+)""#,
-        )?;
+        let track =
+            Regex::new(r#"\{language:"(?P<code>en|vi)[^"]*",[^}]*?file:"(?P<url>https://[^"]+)""#)?;
         let variable = Regex::new(r"subtitles:([a-z])[,}]")?;
         let server = Regex::new(
             r#"(?s)\{server:"[^"]*",(?:headers:\{(?P<headers>[^}]*)\},)?.*?streams:\[\{url:"(?P<url>https://[^"]+)",format:"hls""#,
@@ -160,20 +160,28 @@ impl MiruroProvider {
             let block = &tracks[start + 1..];
             let block = &block[..block.find("{track:\"").unwrap_or(block.len())];
             for provider in block.split("{provider:\"").skip(1) {
-                let mut subtitle = inline
-                    .captures(provider)
-                    .and_then(|c| c.get(1).or_else(|| c.get(2)))
-                    .map(|m| m.as_str().to_string());
-                if subtitle.is_none() {
-                    if let Some(name) = variable.captures(provider) {
-                        let declared = Regex::new(&format!(
-                            r#"{}\[\d+\]=\{{language:"en[^;]*?file:"([^"]+)""#,
-                            &name[1]
-                        ))?;
-                        subtitle = declared.captures(hoisted).map(|c| c[1].to_string());
+                let mut listed = provider.to_string();
+                if let Some(name) = variable.captures(provider) {
+                    let declared = Regex::new(&format!(r"{}\[\d+\]=(\{{[^;]*)", &name[1]))?;
+                    for capture in declared.captures_iter(hoisted) {
+                        listed.push_str(&capture[1]);
                     }
                 }
-                if kind == "ssub" && subtitle.is_none() {
+                let mut subtitles: Vec<Subtitle> = Vec::new();
+                for found in track.captures_iter(&listed) {
+                    let language = if &found["code"] == "vi" {
+                        "Vietnamese"
+                    } else {
+                        "English"
+                    };
+                    if !subtitles.iter().any(|known| known.language == language) {
+                        subtitles.push(Subtitle {
+                            language: language.into(),
+                            url: found["url"].to_string(),
+                        });
+                    }
+                }
+                if kind == "ssub" && subtitles.is_empty() {
                     continue;
                 }
                 for found in provider.split("{server:\"").skip(1) {
@@ -189,7 +197,7 @@ impl MiruroProvider {
                         url: capture["url"].to_string(),
                         referer: Self::field(&headers, "Referer"),
                         origin: Self::field(&headers, "Origin"),
-                        subtitle: subtitle.clone(),
+                        subtitles: subtitles.clone(),
                     });
                 }
             }
@@ -225,8 +233,8 @@ impl AnimeProvider for MiruroProvider {
         Language::English
     }
 
-    fn supported_languages(&self) -> Vec<String> {
-        vec!["en".into()]
+    fn languages(&self) -> Vec<Language> {
+        vec![Language::English, Language::Vietnamese]
     }
 
     async fn search(&self, query: &str) -> Result<Vec<Anime>> {
@@ -257,14 +265,7 @@ impl AnimeProvider for MiruroProvider {
             }
             return Ok(StreamInfo {
                 video_url: candidate.url,
-                subtitles: candidate
-                    .subtitle
-                    .into_iter()
-                    .map(|url| Subtitle {
-                        language: "English".into(),
-                        url,
-                    })
-                    .collect(),
+                subtitles: candidate.subtitles,
                 qualities: vec!["auto".into()],
                 headers,
                 use_curl: false,
@@ -298,12 +299,14 @@ mod tests {
     #[test]
     fn prefers_soft_subtitled_stream_with_hoisted_track() {
         let html = concat!(
-            r#"c[0]={language:"ar",file:"https://s/ar.vtt"};c[1]={language:"en",label:"English",file:"https://s/en.vtt"};"#,
+            r#"c[0]={language:"ar",file:"https://s/ar.vtt"};c[1]={language:"en",label:"English",file:"https://s/en.vtt"};c[2]={language:"vi",label:"Vietnamese",file:"https://s/vi.vtt"};"#,
             r#"tracks:[{track:"dub",providers:[]},{track:"ssub",providers:[{provider:"p",subtitles:c,servers:[{server:"s",headers:{Origin:"https://o",Referer:"https://o/"},embed:null,streams:[{url:"https://cdn/a.m3u8",format:"hls"}]}]}]}],config:{}"#,
         );
         let streams = MiruroProvider::parse_streams(html).unwrap();
         assert_eq!(streams[0].url, "https://cdn/a.m3u8");
         assert_eq!(streams[0].referer.as_deref(), Some("https://o/"));
-        assert_eq!(streams[0].subtitle.as_deref(), Some("https://s/en.vtt"));
+        assert_eq!(streams[0].subtitles.len(), 2);
+        assert_eq!(streams[0].subtitles[0].url, "https://s/en.vtt");
+        assert_eq!(streams[0].subtitles[1].language, "Vietnamese");
     }
 }

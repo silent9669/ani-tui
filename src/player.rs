@@ -1,53 +1,39 @@
+use crate::config::{Audio, PlayerConfig, PlayerMode, Quality, SubtitleLanguage};
+use crate::providers::StreamInfo;
+use crate::skip_times::SkipTime;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
+use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+
+/// Everything needed to play one episode.
+pub struct PlayRequest {
+    pub stream: StreamInfo,
+    pub settings: PlayerConfig,
+    pub title: String,
+    pub start_time: Option<u64>,
+    pub skip_times: Vec<SkipTime>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PlayerEvent {
+    Progress { position: f64, duration: f64 },
+    Closed { finished: bool },
+}
 
 pub struct Player;
 
 impl Player {
-    pub fn new() -> Self {
-        Self
-    }
-
-    /// Start player and return immediately (non-blocking)
-    pub fn start_detached(
-        &self,
-        video_url: &str,
-        subtitles: &[crate::providers::Subtitle],
-        headers: &HashMap<String, String>,
-        start_time: Option<u64>,
-        skip_times: &[crate::skip_times::SkipTime],
+    /// Opens the player in its own window and returns once it has started.
+    /// `on_event` keeps being called from a background thread until it closes.
+    pub fn open_window(
+        request: &PlayRequest,
+        on_event: impl Fn(PlayerEvent) + Send + 'static,
     ) -> Result<()> {
-        anyhow::ensure!(
-            Self::is_safe_media(video_url),
-            "Refusing to play an unsupported stream address"
-        );
-        let player_command = Self::resolve_player_command()?;
-
-        // Log to file for "Report" feature
-        let log_file = std::env::temp_dir().join("ani-tui-mpv.log");
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log_file)
-            .context("Failed to open mpv log file")?;
-
-        let ipc_path = if skip_times.is_empty() {
-            None
-        } else {
-            Some(Self::ipc_path())
-        };
-
-        let mut cmd = Self::build_command(
-            &player_command,
-            video_url,
-            subtitles,
-            headers,
-            start_time,
-            ipc_path.as_deref(),
-            Some(&log_file),
-        );
+        let (mut cmd, ipc_path, log_file) = Self::prepare(request, PlayerMode::Window)?;
+        let file = std::fs::File::create(&log_file).context("Failed to open mpv log file")?;
         cmd.stdout(Stdio::from(file.try_clone()?));
         cmd.stderr(Stdio::from(file));
         cmd.stdin(Stdio::null());
@@ -56,9 +42,8 @@ impl Player {
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
-            cmd.process_group(0); // Create new process group
+            cmd.process_group(0);
         }
-
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -67,123 +52,206 @@ impl Player {
             cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS);
         }
 
-        let mut child = cmd
-            .spawn()
-            .with_context(|| format!("Failed to start {}. Is mpv installed?", player_command))?;
-
+        let mut child = cmd.spawn().context("Failed to start the video player")?;
         std::thread::sleep(Duration::from_millis(1500));
-        if let Some(status) = child
-            .try_wait()
-            .context("Failed to check mpv startup status")?
-        {
-            let log_tail = Self::read_log_tail(&log_file, 40).unwrap_or_default();
-            let mut message = format!("mpv exited before playback could start ({})", status);
-            if !log_tail.trim().is_empty() {
-                message.push_str(&format!("\nRecent mpv log:\n{}", log_tail));
-            }
-            anyhow::bail!(message);
+        if let Some(status) = child.try_wait().context("Failed to check the player")? {
+            anyhow::bail!(
+                "The player exited before playback started ({status}). Press L for its log."
+            );
         }
 
-        if let (Some(ipc_path), false) = (ipc_path, skip_times.is_empty()) {
-            let ranges = skip_times
-                .iter()
-                .map(|range| (range.skip_type.clone(), range.start_time, range.end_time))
-                .collect::<Vec<_>>();
-            let log_path = std::env::temp_dir().join("ani-tui-skip.log");
-            std::thread::spawn(move || {
-                Self::watch_skip_ranges(&ipc_path, &ranges, &log_path);
-            });
-        }
-
+        let ranges = request.skip_times.clone();
+        std::thread::spawn(move || {
+            Self::monitor(&ipc_path, &ranges, on_event);
+            let _ = child.wait();
+        });
         Ok(())
     }
 
-    /// Blocking watcher: connect to mpv IPC, seek past intro/outro ranges once each.
-    fn watch_skip_ranges(
-        ipc_path: &str,
-        ranges: &[(String, f64, f64)],
-        log_path: &std::path::Path,
-    ) {
-        fn log(log_path: &std::path::Path, message: &str) {
-            if let Ok(mut file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(log_path)
-            {
-                use std::io::Write;
-                let _ = writeln!(file, "[ani-tui skip] {message}");
-            }
-        }
+    /// Plays inside the current terminal and blocks until the player exits.
+    /// The caller must have left the TUI first.
+    pub fn play_in_terminal(
+        request: &PlayRequest,
+        video_output: &str,
+        on_event: impl Fn(PlayerEvent) + Send + 'static,
+    ) -> Result<()> {
+        let (mut cmd, ipc_path, _) = Self::prepare(request, PlayerMode::Terminal)?;
+        cmd.arg(format!("--vo={video_output}"));
+        cmd.arg("--force-window=no");
+        cmd.arg("--msg-level=all=no");
+        cmd.arg("--term-osd-bar");
+        let mut child = cmd.spawn().context("Failed to start mpv")?;
+        let ranges = request.skip_times.clone();
+        let monitor = std::thread::spawn(move || Self::monitor(&ipc_path, &ranges, on_event));
+        let status = child.wait().context("Failed to wait for mpv")?;
+        let _ = monitor.join();
+        // 4 is mpv's "quit by the user" code.
+        anyhow::ensure!(
+            status.success() || status.code() == Some(4),
+            "mpv could not play this stream ({status}). Press L for its log."
+        );
+        Ok(())
+    }
 
-        let mut mpv = None;
-        for attempt in 0..20 {
-            match mpvipc::Mpv::connect(ipc_path) {
-                Ok(instance) => {
-                    mpv = Some(instance);
-                    break;
-                }
-                Err(_) => std::thread::sleep(Duration::from_millis(300)),
-            }
-            if attempt == 19 {
-                log(log_path, "could not connect to mpv IPC; skipping disabled");
-                return;
-            }
-        }
-        let Some(mut mpv) = mpv else { return };
+    pub fn log_path() -> std::path::PathBuf {
+        std::env::temp_dir().join("ani-tui-mpv.log")
+    }
 
-        if mpv.observe_property(1, "playback-time").is_err() {
-            log(log_path, "failed to observe playback-time");
+    fn prepare(
+        request: &PlayRequest,
+        mode: PlayerMode,
+    ) -> Result<(Command, String, std::path::PathBuf)> {
+        let stream = &request.stream;
+        anyhow::ensure!(
+            Self::is_safe_media(&stream.video_url),
+            "Refusing to play an unsupported stream address"
+        );
+        // IINA cannot draw into a terminal, so terminal mode always uses mpv.
+        let configured = request
+            .settings
+            .command
+            .as_deref()
+            .filter(|command| mode == PlayerMode::Window || !Self::is_iina(command));
+        let env_player = std::env::var("ANI_TUI_PLAYER").ok();
+        let mut candidates = Self::default_player_candidates();
+        if mode == PlayerMode::Terminal {
+            candidates.retain(|candidate| !Self::is_iina(candidate));
+        }
+        let program = Self::resolve_player_command_from_candidates(
+            env_player.as_deref().or(configured),
+            candidates,
+            Self::command_exists,
+        )?;
+
+        let ipc_path = Self::ipc_path();
+        let log_file = Self::log_path();
+        let mut subtitles = stream.subtitles.clone();
+        let wanted = match request.settings.subtitles {
+            SubtitleLanguage::English => "en",
+            SubtitleLanguage::Vietnamese => "vi",
+        };
+        // mpv shows the first subtitle file it is given.
+        subtitles.sort_by_key(|subtitle| !subtitle.language.to_lowercase().starts_with(wanted));
+
+        let mut cmd = Self::build_command(
+            &program,
+            &stream.video_url,
+            &subtitles,
+            &stream.headers,
+            request.start_time,
+            Some(&ipc_path),
+            (mode == PlayerMode::Window).then_some(log_file.as_path()),
+        );
+        if mode == PlayerMode::Terminal {
+            cmd.arg(format!("--log-file={}", log_file.display()));
+        }
+        Self::apply_settings(&mut cmd, &request.settings, &request.title);
+        if Self::is_iina(&program) {
+            cmd = Self::for_iina(&cmd);
+        }
+        Ok((cmd, ipc_path, log_file))
+    }
+
+    fn apply_settings(cmd: &mut Command, settings: &PlayerConfig, title: &str) {
+        cmd.arg(format!("--force-media-title={title}"));
+        cmd.arg(match settings.audio {
+            Audio::Japanese => "--alang=ja,jpn",
+            Audio::English => "--alang=en,eng,ja,jpn",
+            Audio::Vietnamese => "--alang=vi,vie,ja,jpn",
+        });
+        cmd.arg(match settings.subtitles {
+            SubtitleLanguage::English => "--slang=en,eng",
+            SubtitleLanguage::Vietnamese => "--slang=vi,vie,en,eng",
+        });
+        if settings.quality == Quality::Low {
+            cmd.arg("--hls-bitrate=min");
+            cmd.arg("--ytdl-format=worst");
+        }
+    }
+
+    fn is_iina(command: &str) -> bool {
+        Path::new(command)
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().to_lowercase().starts_with("iina"))
+    }
+
+    /// IINA takes mpv options with an `--mpv-` prefix.
+    fn for_iina(mpv: &Command) -> Command {
+        let mut cmd = Command::new(mpv.get_program());
+        cmd.arg("--no-stdin").arg("--keep-running");
+        for arg in mpv.get_args() {
+            match arg.to_str().and_then(|arg| arg.strip_prefix("--")) {
+                Some(option) => cmd.arg(format!("--mpv-{option}")),
+                None => cmd.arg(arg),
+            };
+        }
+        cmd
+    }
+
+    /// Follows playback over mpv's IPC socket: skips intros, reports progress.
+    fn monitor(ipc_path: &str, ranges: &[SkipTime], on_event: impl Fn(PlayerEvent)) {
+        let mut connection = None;
+        for _ in 0..30 {
+            if let Ok(mpv) = mpvipc::Mpv::connect(ipc_path) {
+                connection = Some(mpv);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        let Some(mut mpv) = connection else {
+            tracing::warn!("Could not connect to the player; progress is not tracked");
+            return;
+        };
+        if mpv.observe_property(1, "playback-time").is_err()
+            || mpv.observe_property(2, "duration").is_err()
+        {
             return;
         }
 
+        let (mut position, mut duration, mut reported) = (0.0_f64, 0.0_f64, 0.0_f64);
         let mut skipped = vec![false; ranges.len()];
+        let mut skipped_to_end = false;
         while let Ok(event) = mpv.event_listen() {
             match event {
-                mpvipc::Event::EndFile | mpvipc::Event::Shutdown => break,
+                mpvipc::Event::Shutdown => break,
                 mpvipc::Event::PropertyChange {
-                    property: mpvipc::Property::PlaybackTime(Some(position)),
+                    property: mpvipc::Property::Duration(Some(value)),
+                    ..
+                } => duration = value,
+                mpvipc::Event::PropertyChange {
+                    property: mpvipc::Property::PlaybackTime(Some(value)),
                     ..
                 } => {
-                    for (index, (_, start, end)) in ranges.iter().enumerate() {
-                        if skipped[index] || position < start - 0.3 || position >= *end {
+                    position = value;
+                    if (position - reported).abs() >= 5.0 {
+                        reported = position;
+                        on_event(PlayerEvent::Progress { position, duration });
+                    }
+                    for (index, range) in ranges.iter().enumerate() {
+                        if skipped[index]
+                            || position < range.start_time - 0.3
+                            || position >= range.end_time
+                        {
                             continue;
                         }
-                        let target = end + 0.3;
-                        // Issue the seek over a fresh IPC connection: command
-                        // responses only collide with the property-event stream
-                        // when a connection both observes and commands.
-                        let seek_ok = mpvipc::Mpv::connect(ipc_path)
-                            .ok()
-                            .map(|command_mpv| {
-                                let result = command_mpv
-                                    .seek(target, mpvipc::SeekOptions::Absolute)
-                                    .is_ok();
-                                drop(command_mpv);
-                                result
-                            })
-                            .unwrap_or(false);
-                        log(
-                            log_path,
-                            &format!(
-                                "{} {:.1}s-{:.1}s skipped -> {:.1}s (was at {:.1}s, seek {})",
-                                ranges[index].0,
-                                start,
-                                end,
-                                target,
-                                position,
-                                if seek_ok { "ok" } else { "result unknown" }
-                            ),
-                        );
                         skipped[index] = true;
-                    }
-                    if skipped.iter().all(|flag| *flag) {
-                        break;
+                        skipped_to_end |= duration > 0.0 && range.end_time >= duration - 5.0;
+                        // A second connection keeps replies out of the event stream.
+                        if let Ok(commands) = mpvipc::Mpv::connect(ipc_path) {
+                            let _ =
+                                commands.seek(range.end_time + 0.3, mpvipc::SeekOptions::Absolute);
+                        }
                     }
                 }
                 _ => {}
             }
         }
 
+        let finished = skipped_to_end || (duration > 0.0 && position >= duration - 5.0);
+        if duration > 0.0 {
+            on_event(PlayerEvent::Progress { position, duration });
+        }
+        on_event(PlayerEvent::Closed { finished });
         #[cfg(unix)]
         {
             let _ = std::fs::remove_file(ipc_path);
@@ -191,16 +259,22 @@ impl Player {
     }
 
     fn ipc_path() -> String {
+        static SESSION: AtomicUsize = AtomicUsize::new(0);
+        let name = format!(
+            "ani-tui-mpv-{}-{}",
+            std::process::id(),
+            SESSION.fetch_add(1, Ordering::Relaxed)
+        );
         #[cfg(unix)]
         {
             std::env::temp_dir()
-                .join(format!("ani-tui-mpv-{}.sock", std::process::id()))
+                .join(format!("{name}.sock"))
                 .display()
                 .to_string()
         }
         #[cfg(windows)]
         {
-            format!(r"\\.\pipe\ani-tui-mpv-{}", std::process::id())
+            format!(r"\\.\pipe\{name}")
         }
     }
 
@@ -264,7 +338,6 @@ impl Player {
             }
         }
 
-        cmd.arg("--force-media-title=ani-tui");
         cmd.arg("--force-window=immediate");
         cmd.arg("--tls-verify=no");
         cmd.arg("--keep-open=no");
@@ -278,22 +351,6 @@ impl Player {
         }
 
         cmd
-    }
-
-    fn read_log_tail(path: &std::path::Path, max_lines: usize) -> Result<String> {
-        let content = std::fs::read_to_string(path)
-            .with_context(|| format!("Failed to read mpv log at {}", path.display()))?;
-        let lines: Vec<&str> = content.lines().rev().take(max_lines).collect();
-        Ok(lines.into_iter().rev().collect::<Vec<_>>().join("\n"))
-    }
-
-    fn resolve_player_command() -> Result<String> {
-        let env_player = std::env::var("ANI_TUI_PLAYER").ok();
-        Self::resolve_player_command_from_candidates(
-            env_player.as_deref(),
-            Self::default_player_candidates(),
-            Self::command_exists,
-        )
     }
 
     #[cfg(test)]
@@ -346,7 +403,17 @@ impl Player {
 
         #[cfg(not(windows))]
         {
-            Self::player_candidates_for(None, None)
+            let mut candidates = Self::player_candidates_for(None, None);
+            if cfg!(target_os = "macos") {
+                for path in [
+                    "/opt/homebrew/bin/mpv",
+                    "/usr/local/bin/mpv",
+                    "/Applications/IINA.app/Contents/MacOS/iina-cli",
+                ] {
+                    Self::push_unique_candidate(&mut candidates, path.to_string());
+                }
+            }
+            candidates
         }
     }
 
@@ -388,6 +455,10 @@ impl Player {
     }
 
     fn command_exists(command: &str) -> bool {
+        // iina-cli has no --version, so an installed app is enough.
+        if Self::is_iina(command) {
+            return Path::new(command).is_file();
+        }
         Command::new(command)
             .arg("--version")
             .stdout(Stdio::null())
@@ -395,12 +466,6 @@ impl Player {
             .status()
             .map(|status| status.success())
             .unwrap_or(false)
-    }
-}
-
-impl Default for Player {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -481,6 +546,25 @@ mod tests {
         assert!(args.contains(&"--tls-verify=no".to_string()));
         assert!(args.contains(&"--force-window=immediate".to_string()));
         assert!(args.contains(&"--input-ipc-server=/tmp/ani-tui-mpv.sock".to_string()));
+    }
+
+    #[test]
+    fn iina_receives_prefixed_mpv_options() {
+        let mut mpv = Command::new("/Applications/IINA.app/Contents/MacOS/iina-cli");
+        mpv.arg("https://cdn.example/a.m3u8").arg("--start=5");
+        let args: Vec<_> = Player::for_iina(&mpv)
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "--no-stdin",
+                "--keep-running",
+                "https://cdn.example/a.m3u8",
+                "--mpv-start=5"
+            ]
+        );
     }
 
     #[test]
