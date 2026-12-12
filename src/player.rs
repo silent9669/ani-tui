@@ -81,10 +81,7 @@ impl Player {
         }
 
         let ranges = request.skip_times.clone();
-        std::thread::spawn(move || {
-            Self::monitor(&ipc_path, &ranges, on_event);
-            let _ = child.wait();
-        });
+        std::thread::spawn(move || Self::follow(child, &ipc_path, &ranges, on_event));
         Ok(())
     }
 
@@ -100,17 +97,36 @@ impl Player {
         cmd.arg("--force-window=no");
         cmd.arg("--msg-level=all=no");
         cmd.arg("--term-osd-bar");
-        let mut child = cmd.spawn().context("Failed to start mpv")?;
+        let child = cmd.spawn().context("Failed to start mpv")?;
         let ranges = request.skip_times.clone();
-        let monitor = std::thread::spawn(move || Self::monitor(&ipc_path, &ranges, on_event));
-        let status = child.wait().context("Failed to wait for mpv")?;
-        let _ = monitor.join();
+        let status =
+            Self::follow(child, &ipc_path, &ranges, on_event).context("Failed to wait for mpv")?;
         // 4 is mpv's "quit by the user" code.
         anyhow::ensure!(
             status.success() || status.code() == Some(4),
             "mpv could not play this stream ({status}). Press L for its log."
         );
         Ok(())
+    }
+
+    /// Reports playback until the player exits. Always ends with `Closed`, even
+    /// when the control socket never connects.
+    fn follow(
+        mut child: std::process::Child,
+        ipc_path: &str,
+        ranges: &[SkipTime],
+        on_event: impl Fn(PlayerEvent) + Send + 'static,
+    ) -> std::io::Result<std::process::ExitStatus> {
+        let (ipc_path, ranges) = (ipc_path.to_string(), ranges.to_vec());
+        // Connecting is retried for a while, so watch the process separately.
+        let monitor = std::thread::spawn(move || {
+            if !Self::monitor(&ipc_path, &ranges, &on_event) {
+                on_event(PlayerEvent::Closed { finished: false });
+            }
+        });
+        let status = child.wait();
+        let _ = monitor.join();
+        status
     }
 
     pub fn log_path() -> std::path::PathBuf {
@@ -210,7 +226,8 @@ impl Player {
 
     /// Follows playback over mpv's IPC socket (one JSON object per line):
     /// skips intros, reports progress and notices the end.
-    fn monitor(ipc_path: &str, ranges: &[SkipTime], on_event: impl Fn(PlayerEvent)) {
+    /// Returns false, having reported nothing, if it could not connect.
+    fn monitor(ipc_path: &str, ranges: &[SkipTime], on_event: &impl Fn(PlayerEvent)) -> bool {
         let mut pipe = None;
         for _ in 0..30 {
             if let Ok(opened) = open_ipc(ipc_path) {
@@ -223,7 +240,7 @@ impl Player {
             pipe.and_then(|pipe| pipe.try_clone().ok().map(|writer| (pipe, writer)))
         else {
             tracing::warn!("Could not connect to the player; progress is not tracked");
-            return;
+            return false;
         };
         let mut send = move |command: serde_json::Value| {
             writeln!(commands, "{}", serde_json::json!({ "command": command })).is_ok()
@@ -231,7 +248,7 @@ impl Player {
         if !send(serde_json::json!(["observe_property", 1, "time-pos"]))
             || !send(serde_json::json!(["observe_property", 2, "duration"]))
         {
-            return;
+            return false;
         }
 
         let (mut position, mut duration, mut reported) = (0.0_f64, 0.0_f64, 0.0_f64);
@@ -290,6 +307,7 @@ impl Player {
         {
             let _ = std::fs::remove_file(ipc_path);
         }
+        true
     }
 
     fn ipc_path() -> String {
@@ -617,9 +635,11 @@ mod tests {
             episode_length: None,
         };
         let events = std::cell::RefCell::new(Vec::new());
-        Player::monitor(path.to_str().unwrap(), &[intro], |event| {
-            events.borrow_mut().push(event)
-        });
+        assert!(Player::monitor(
+            path.to_str().unwrap(),
+            &[intro],
+            &|event| events.borrow_mut().push(event)
+        ));
         assert_eq!(
             mpv.join().unwrap(),
             r#"{"command":["seek",30.3,"absolute"]}"#
@@ -628,6 +648,18 @@ mod tests {
             events.borrow().last(),
             Some(&PlayerEvent::Closed { finished: true })
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_player_without_a_control_socket_still_reports_closing() {
+        let child = Command::new("true").spawn().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        Player::follow(child, "/nonexistent/ani-tui.sock", &[], move |event| {
+            tx.send(event).unwrap()
+        })
+        .unwrap();
+        assert_eq!(rx.recv(), Ok(PlayerEvent::Closed { finished: false }));
     }
 
     #[test]

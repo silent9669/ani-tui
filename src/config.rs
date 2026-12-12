@@ -64,11 +64,23 @@ pub enum PlayerMode {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "lowercase", from = "String")]
 pub enum Quality {
     #[default]
     Best,
     Low,
+}
+
+/// Older example files suggested values such as "1080p", which must not stop
+/// the app from starting.
+impl From<String> for Quality {
+    fn from(value: String) -> Self {
+        if value == "low" {
+            Self::Low
+        } else {
+            Self::Best
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
@@ -174,6 +186,12 @@ mod tests {
         assert!(!config.sources.kkphim);
         assert!(config.sources.miruro);
         assert_eq!(config.player, PlayerConfig::default());
+    }
+
+    #[test]
+    fn an_old_quality_value_does_not_stop_startup() {
+        let config: Config = toml::from_str("[player]\nquality = \"1080p\"\n").unwrap();
+        assert_eq!(config.player.quality, Quality::Best);
     }
 
     #[test]
