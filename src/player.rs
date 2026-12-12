@@ -11,8 +11,10 @@ use std::time::Duration;
 
 /// A moving box over a one-pixel grid, at 960x540. The grid is lost when the
 /// picture is drawn as text, so a sharp test video means a real graphics
-/// output; the movement tells a frozen picture from a live one.
-const TEST_PATTERN: &str = "color=c=black:s=960x540:d=8,\
+/// output; the movement tells a frozen picture from a live one. It runs until
+/// `q` is pressed rather than for a fixed few seconds, because a clip that ends
+/// on its own gives no time to judge the result.
+const TEST_PATTERN: &str = "color=c=black:s=960x540:r=30,\
 drawgrid=w=1:h=1:t=1:c=0x808080@0.5,\
 drawbox=x='mod(t*180,960)':y='270-40':w=80:h=80:c=0xffb020@1:t=fill";
 

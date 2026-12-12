@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.1.4] - 2026-12-12
+### Changed
+- The terminal setup says which question it is on (`3 of 8`), and the count
+  reflects the answers: a font without Unicode is asked two fewer questions.
+- `Esc` goes back one question instead of abandoning the setup. Press it on the
+  first question to leave, as before.
+- The setup test video no longer ends after eight seconds. It runs until `q` is
+  pressed, so there is time to judge whether the picture is sharp, and the
+  prompt says how to stop it.
+
 ## [4.1.3] - 2026-12-12
 ### Fixed
 - The home screen's poster was small and its title was plain text. The poster

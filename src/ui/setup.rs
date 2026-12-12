@@ -89,6 +89,31 @@ impl Setup {
     pub fn hidden_outputs(&self) -> bool {
         self.more_outputs
     }
+
+    /// Which question this is, and how many there are in all.
+    ///
+    /// A font without Unicode skips the icon and spinner questions, so the
+    /// total is counted from the answers so far rather than fixed. The video
+    /// step asks twice: whether to play the test, then whether it looked sharp.
+    pub fn progress(&self) -> String {
+        let unicode = usize::from(self.environment.unicode);
+        let after_unicode = match &self.step {
+            Step::Symbols => 0,
+            // Only reached when Unicode works, so both are always shown.
+            Step::Icons => 1,
+            Step::Spinner => 2,
+            Step::Colour => 1 + unicode * 2,
+            Step::Posters { .. } => 2 + unicode * 2,
+            Step::Layout => 3 + unicode * 2,
+            Step::Video { played: false, .. } => 4 + unicode * 2,
+            Step::Video { played: true, .. } => 5 + unicode * 2,
+            Step::NoPlayer => 4 + unicode * 2,
+        };
+        // Symbols, colour, posters, layout, the test and the verdict; plus the
+        // two Unicode questions.
+        let total = 6 + unicode * 2;
+        format!("{} of {total}", after_unicode + 1)
+    }
 }
 
 fn graphics(protocol: ProtocolType) -> Option<Posters> {
@@ -334,9 +359,38 @@ impl App {
             Action::Right => self.browse(true),
             Action::Left => self.browse(false),
             Action::No => self.answer(false),
-            Action::Back => self.finish_setup(),
+            // Back undoes the last answer instead of abandoning the whole
+            // setup: a wrong key should cost one step, not every choice made.
+            Action::Back => self.step_back(),
             Action::Quit => self.quit = true,
             _ => {}
+        }
+    }
+
+    /// Returns to the previous question, or finishes from the first one.
+    fn step_back(&mut self) {
+        let Some(setup) = self.setup.as_mut() else {
+            return;
+        };
+        let previous = match &setup.step {
+            Step::Symbols => None,
+            Step::Icons | Step::Colour => Some(Step::Symbols),
+            Step::Spinner => Some(Step::Icons),
+            Step::Posters { .. } => Some(if setup.environment.unicode {
+                Step::Spinner
+            } else {
+                Step::Colour
+            }),
+            Step::Layout => Some(Step::Colour),
+            Step::Video { .. } | Step::NoPlayer => Some(Step::Layout),
+        };
+        match previous {
+            Some(step) => {
+                setup.step = step;
+                // The rows on a browsable step are kept, so the arrows work.
+                self.preview_answers();
+            }
+            None => self.finish_setup(),
         }
     }
 

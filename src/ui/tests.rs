@@ -530,13 +530,23 @@ async fn every_screen_draws_at_any_size() {
         Some(vec!["tct".to_string()]),
         measured(ProtocolType::Kitty),
     );
-    for answer in ['y', 'y', 'y', 'y', 'y', 'y', 'y'] {
+    // Symbols, icons, spinner, colour, posters, layout, then the test video
+    // and what the user saw of it.
+    for answer in ['y', 'y', 'y', 'y', 'y', 'y', 'y', 'y'] {
         for (width, height) in [(1, 1), (20, 6), (80, 24), (200, 60)] {
             screen_text(&mut app, width, height);
         }
         press(&mut app, KeyCode::Char(answer)).await;
+        // The event loop plays the clip and reports back; tests have no mpv,
+        // so the request is answered directly.
+        if app.video_test.take().is_some() {
+            app.video_tested(Ok(()));
+        }
     }
-    press(&mut app, KeyCode::Esc).await;
+    if app.screen != Screen::Show {
+        let text = screen_text(&mut app, 80, 24);
+        panic!("still in setup, showing:\n{text}");
+    }
     press(&mut app, KeyCode::Char('L')).await;
     assert!(screen_text(&mut app, 100, 40).contains(" Log "));
 }
@@ -629,4 +639,61 @@ async fn the_source_still_switches_with_its_own_key() {
     settle(&mut app).await;
     let after = app.show.as_ref().unwrap().source;
     assert_ne!(before, after, "s should move to the next source");
+}
+
+#[tokio::test]
+async fn the_setup_says_how_many_questions_are_left() {
+    let dir = scratch();
+    let mut app = app_at(&dir).await;
+    app.start_setup(
+        ProtocolType::Kitty,
+        Some(vec!["tct".into()]),
+        measured(ProtocolType::Kitty),
+    );
+    assert!(screen_text(&mut app, 80, 30).contains("1 of 8"));
+
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Char('y')).await;
+    }
+    // Colour is the fourth question when the Unicode ones were shown.
+    assert!(screen_text(&mut app, 80, 30).contains("4 of 8"));
+}
+
+#[tokio::test]
+async fn escape_steps_back_one_question_instead_of_abandoning_the_setup() {
+    let dir = scratch();
+    let mut app = app_at(&dir).await;
+    app.start_setup(
+        ProtocolType::Kitty,
+        Some(vec!["tct".into()]),
+        measured(ProtocolType::Kitty),
+    );
+
+    press(&mut app, KeyCode::Char('y')).await; // symbols
+    assert!(screen_text(&mut app, 80, 30).contains("Are these four icons?"));
+    press(&mut app, KeyCode::Esc).await;
+    // Back on the first question, and still in the setup.
+    assert_eq!(app.screen, Screen::Setup);
+    assert!(screen_text(&mut app, 80, 30).contains("1 of 8"));
+    assert!(!app.config.ui.setup_done);
+
+    // Esc from the first question leaves the setup, as it always did.
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.screen, Screen::Search);
+}
+
+#[tokio::test]
+async fn a_font_without_unicode_is_asked_two_fewer_questions() {
+    let dir = scratch();
+    let mut app = app_at(&dir).await;
+    app.start_setup(
+        ProtocolType::Halfblocks,
+        None,
+        measured(ProtocolType::Halfblocks),
+    );
+    press(&mut app, KeyCode::Char('n')).await; // no Unicode
+                                               // The icon and spinner questions are skipped, so colour comes next.
+    let text = screen_text(&mut app, 80, 30);
+    assert!(text.contains("Is this a smooth fade?"), "{text}");
+    assert!(text.contains("2 of 6"), "{text}");
 }

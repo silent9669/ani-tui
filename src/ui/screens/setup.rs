@@ -24,11 +24,11 @@ pub fn draw(app: &mut App, frame: &mut Frame, area: Rect) {
         return;
     };
     let sample_height = match setup.step {
-        Step::Posters { .. } | Step::Layout => area.height.saturating_sub(8).min(16),
+        Step::Posters { .. } | Step::Layout => area.height.saturating_sub(9).min(16),
         _ => 1,
     };
-    let [_, question, detail, sample, _, keys, _] = Layout::vertical([
-        Constraint::Fill(1),
+    let [progress, question, detail, sample, _, keys, _] = Layout::vertical([
+        Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(sample_height),
@@ -38,6 +38,11 @@ pub fn draw(app: &mut App, frame: &mut Frame, area: Rect) {
     ])
     .areas(area);
 
+    // How far through the questions this is, so the last one is not a surprise.
+    frame.render_widget(
+        Line::styled(setup.progress(), app.theme.dim()).centered(),
+        progress,
+    );
     let (text, detail_text, keys_text) = describe(app, &setup);
     frame.render_widget(Line::styled(text, app.theme.heading()).centered(), question);
     frame.render_widget(
@@ -130,11 +135,11 @@ fn describe(app: &App, setup: &Setup) -> (String, String, String) {
                     } else {
                         ""
                     };
-                    format!("{}{more}", output.describe())
+                    format!("{}   ·   press q in the test {more}", output.describe())
                 },
             );
             (
-                format!("Play episodes inside this terminal? ({name})"),
+                format!("Play a test video inside this terminal? ({name})"),
                 detail,
                 yes_no("try it", "keep the window"),
             )
