@@ -14,6 +14,8 @@ use crate::update::UpdateChecker;
 use anyhow::Result;
 use image::DynamicImage;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::{enable_raw_mode, EnterAlternateScreen};
 use ratatui::DefaultTerminal;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -238,6 +240,7 @@ impl App {
 
     pub async fn run(&mut self) -> Result<()> {
         let mut terminal = ratatui::init();
+        keep_screen_on_background_panics();
         if self.config.ui.images {
             self.covers.detect();
         }
@@ -300,7 +303,9 @@ impl App {
         let result = Player::play_in_terminal(&request, self.covers.video_output(), move |event| {
             let _ = tx.send(Msg::Player { job, event });
         });
-        *terminal = ratatui::init();
+        // `ratatui::init` again would stack another panic hook.
+        enable_raw_mode()?;
+        execute!(std::io::stdout(), EnterAlternateScreen)?;
         terminal.clear()?;
         self.covers.redraw();
         let result = result.map_err(|error| format!("{error:#}"));
@@ -473,9 +478,8 @@ impl App {
 
     /// Search results that pass the language filter.
     pub(super) fn visible(&self) -> Vec<&Title> {
-        self.search
-            .titles
-            .iter()
+        library::relevant(&self.search.titles, &self.search.sent)
+            .into_iter()
             .filter(|title| match self.filter {
                 Filter::All => true,
                 Filter::Only(language) => self.languages(title).contains(&language),
@@ -993,6 +997,20 @@ impl App {
             }
         }
     }
+}
+
+/// Only a panic on the UI thread should restore the terminal; one in a
+/// background task must not wipe the screen.
+fn keep_screen_on_background_panics() {
+    let ui = std::thread::current().id();
+    let restore = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().id() == ui {
+            restore(info);
+        } else {
+            tracing::error!("{info}");
+        }
+    }));
 }
 
 async fn search_source(

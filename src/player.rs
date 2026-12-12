@@ -3,6 +3,7 @@ use crate::providers::StreamInfo;
 use crate::skip_times::SkipTime;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,6 +22,25 @@ pub struct PlayRequest {
 pub enum PlayerEvent {
     Progress { position: f64, duration: f64 },
     Closed { finished: bool },
+}
+
+#[cfg(unix)]
+type Ipc = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+type Ipc = std::fs::File;
+
+#[cfg(unix)]
+fn open_ipc(path: &str) -> std::io::Result<Ipc> {
+    Ipc::connect(path)
+}
+
+/// A named pipe opens like a file.
+#[cfg(windows)]
+fn open_ipc(path: &str) -> std::io::Result<Ipc> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
 }
 
 pub struct Player;
@@ -188,66 +208,80 @@ impl Player {
         cmd
     }
 
-    /// Follows playback over mpv's IPC socket: skips intros, reports progress.
+    /// Follows playback over mpv's IPC socket (one JSON object per line):
+    /// skips intros, reports progress and notices the end.
     fn monitor(ipc_path: &str, ranges: &[SkipTime], on_event: impl Fn(PlayerEvent)) {
-        let mut connection = None;
+        let mut pipe = None;
         for _ in 0..30 {
-            if let Ok(mpv) = mpvipc::Mpv::connect(ipc_path) {
-                connection = Some(mpv);
+            if let Ok(opened) = open_ipc(ipc_path) {
+                pipe = Some(opened);
                 break;
             }
             std::thread::sleep(Duration::from_millis(300));
         }
-        let Some(mut mpv) = connection else {
+        let Some((pipe, mut commands)) =
+            pipe.and_then(|pipe| pipe.try_clone().ok().map(|writer| (pipe, writer)))
+        else {
             tracing::warn!("Could not connect to the player; progress is not tracked");
             return;
         };
-        if mpv.observe_property(1, "playback-time").is_err()
-            || mpv.observe_property(2, "duration").is_err()
+        let mut send = move |command: serde_json::Value| {
+            writeln!(commands, "{}", serde_json::json!({ "command": command })).is_ok()
+        };
+        if !send(serde_json::json!(["observe_property", 1, "time-pos"]))
+            || !send(serde_json::json!(["observe_property", 2, "duration"]))
         {
             return;
         }
 
         let (mut position, mut duration, mut reported) = (0.0_f64, 0.0_f64, 0.0_f64);
         let mut skipped = vec![false; ranges.len()];
-        let mut skipped_to_end = false;
-        while let Ok(event) = mpv.event_listen() {
-            match event {
-                mpvipc::Event::Shutdown => break,
-                mpvipc::Event::PropertyChange {
-                    property: mpvipc::Property::Duration(Some(value)),
-                    ..
-                } => duration = value,
-                mpvipc::Event::PropertyChange {
-                    property: mpvipc::Property::PlaybackTime(Some(value)),
-                    ..
-                } => {
-                    position = value;
-                    if (position - reported).abs() >= 5.0 {
-                        reported = position;
-                        on_event(PlayerEvent::Progress { position, duration });
-                    }
-                    for (index, range) in ranges.iter().enumerate() {
-                        if skipped[index]
-                            || position < range.start_time - 0.3
-                            || position >= range.end_time
-                        {
-                            continue;
-                        }
-                        skipped[index] = true;
-                        skipped_to_end |= duration > 0.0 && range.end_time >= duration - 5.0;
-                        // A second connection keeps replies out of the event stream.
-                        if let Ok(commands) = mpvipc::Mpv::connect(ipc_path) {
-                            let _ =
-                                commands.seek(range.end_time + 0.3, mpvipc::SeekOptions::Absolute);
-                        }
-                    }
+        let (mut skipped_to_end, mut reached_end) = (false, false);
+        for line in BufReader::new(pipe).lines() {
+            let Ok(line) = line else { break };
+            let Ok(message) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            match message["event"].as_str() {
+                // IINA keeps running after the video ends, so stop here.
+                Some("end-file") if message["reason"] != "redirect" => {
+                    reached_end = message["reason"] == "eof";
+                    break;
                 }
-                _ => {}
+                Some("property-change") => {}
+                Some("shutdown") => break,
+                _ => continue,
+            }
+            let Some(value) = message["data"].as_f64() else {
+                continue;
+            };
+            if message["name"] == "duration" {
+                duration = value;
+                continue;
+            }
+            position = value;
+            if (position - reported).abs() >= 5.0 {
+                reported = position;
+                on_event(PlayerEvent::Progress { position, duration });
+            }
+            for (index, range) in ranges.iter().enumerate() {
+                if skipped[index] || position < range.start_time - 0.3 || position >= range.end_time
+                {
+                    continue;
+                }
+                skipped[index] = true;
+                skipped_to_end |= duration > 0.0 && range.end_time >= duration - 5.0;
+                send(serde_json::json!([
+                    "seek",
+                    range.end_time + 0.3,
+                    "absolute"
+                ]));
             }
         }
 
-        let finished = skipped_to_end || (duration > 0.0 && position >= duration - 5.0);
+        // A dropped connection can also report "eof", so check how far it got.
+        let finished =
+            reached_end && duration > 0.0 && (skipped_to_end || position >= duration * 0.9);
         if duration > 0.0 {
             on_event(PlayerEvent::Progress { position, duration });
         }
@@ -546,6 +580,54 @@ mod tests {
         assert!(args.contains(&"--tls-verify=no".to_string()));
         assert!(args.contains(&"--force-window=immediate".to_string()));
         assert!(args.contains(&"--input-ipc-server=/tmp/ani-tui-mpv.sock".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn monitor_skips_the_intro_and_reports_the_end() {
+        let path = std::env::temp_dir().join(format!("ani-tui-test-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let server = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let mpv = std::thread::spawn(move || {
+            let (stream, _) = server.accept().unwrap();
+            let mut requests = BufReader::new(stream.try_clone().unwrap()).lines();
+            let mut stream = stream;
+            requests.next();
+            requests.next();
+            for line in [
+                r#"{"request_id":0,"error":"success"}"#,
+                r#"{"event":"property-change","id":2,"name":"duration","data":100.0}"#,
+                r#"{"event":"property-change","id":1,"name":"time-pos","data":10.0}"#,
+            ] {
+                writeln!(stream, "{line}").unwrap();
+            }
+            let seek = requests.next().unwrap().unwrap();
+            for line in [
+                r#"{"event":"property-change","id":1,"name":"time-pos","data":99.0}"#,
+                r#"{"event":"end-file","reason":"eof"}"#,
+            ] {
+                writeln!(stream, "{line}").unwrap();
+            }
+            seek
+        });
+        let intro = SkipTime {
+            skip_type: "op".into(),
+            start_time: 5.0,
+            end_time: 30.0,
+            episode_length: None,
+        };
+        let events = std::cell::RefCell::new(Vec::new());
+        Player::monitor(path.to_str().unwrap(), &[intro], |event| {
+            events.borrow_mut().push(event)
+        });
+        assert_eq!(
+            mpv.join().unwrap(),
+            r#"{"command":["seek",30.3,"absolute"]}"#
+        );
+        assert_eq!(
+            events.borrow().last(),
+            Some(&PlayerEvent::Closed { finished: true })
+        );
     }
 
     #[test]

@@ -86,9 +86,10 @@ pub fn merge(titles: &mut Vec<Title>, results: Vec<Anime>, order: &[String]) {
     }
 }
 
-fn score(title: &Title, query: &str) -> usize {
+/// How well the best name of a show matches: 0 is no word in common.
+fn closeness(title: &Title, query: &str) -> usize {
     let words: Vec<&str> = query.split(' ').collect();
-    let best = title
+    title
         .keys()
         .map(|key| {
             if key == query {
@@ -102,14 +103,26 @@ fn score(title: &Title, query: &str) -> usize {
             }
         })
         .max()
-        .unwrap_or(0);
-    best + title.sources.len() * 50
+        .unwrap_or(0)
 }
 
 /// Best matches first; equal matches keep the order they arrived in.
 pub fn rank(titles: &mut [Title], query: &str) {
     let query = normalize(query);
-    titles.sort_by_key(|title| std::cmp::Reverse(score(title, &query)));
+    titles.sort_by_key(|title| {
+        std::cmp::Reverse(closeness(title, &query) + title.sources.len() * 50)
+    });
+}
+
+/// Some sources pad results with loosely related shows. Once the whole query
+/// is found in a name, shows sharing no word with it are hidden.
+pub fn relevant<'a>(titles: &'a [Title], query: &str) -> Vec<&'a Title> {
+    let query = normalize(query);
+    let found = titles.iter().any(|title| closeness(title, &query) >= 500);
+    titles
+        .iter()
+        .filter(|title| !found || closeness(title, &query) > 0)
+        .collect()
 }
 
 #[cfg(test)]
@@ -163,6 +176,17 @@ pub(crate) mod tests {
         rank(&mut titles, "one piece");
         assert_eq!(titles[0].name, "One Piece");
         assert_eq!(titles[2].name, "Piece of Cake");
+    }
+
+    #[test]
+    fn unrelated_padding_is_hidden_once_the_query_is_found() {
+        let other = Title::single(anime("A", "Girl Friend Beta", None));
+        let mut titles = vec![other.clone()];
+        // Nothing matches by name, so the source may know another name.
+        assert_eq!(relevant(&titles, "frieren").len(), 1);
+        titles.push(Title::single(anime("A", "Frieren", None)));
+        assert_eq!(relevant(&titles, "frieren").len(), 1);
+        assert_eq!(relevant(&titles, "frieren")[0].name, "Frieren");
     }
 
     #[test]

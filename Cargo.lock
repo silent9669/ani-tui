@@ -34,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "ani-tui"
-version = "3.9.0"
+version = "4.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -45,7 +45,6 @@ dependencies = [
  "hmac",
  "image",
  "md-5",
- "mpvipc",
  "ratatui",
  "ratatui-image",
  "regex",
@@ -1794,16 +1793,6 @@ checksum = "c43bc72de2af4ccf9054523f29f90a5d5358c7fa55b10cbed92de2208ba71191"
 dependencies = [
  "num-traits",
  "pxfm",
-]
-
-[[package]]
-name = "mpvipc"
-version = "1.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e8cf337ff559363c2bfe93b24ad416515cc9e087768ea9f3f89e6111efa575a"
-dependencies = [
- "log",
- "serde_json",
 ]
 
 [[package]]
