@@ -100,8 +100,16 @@ impl Theme {
                 .is_ok_and(|value| value.contains("truecolor") || value.contains("24bit"))
                 || cfg!(windows)
         });
-        let accent = parse_hex(&ui.accent)
-            .filter(|_| truecolor)
+        // An explicit colour wins; otherwise the preset supplies the hue.
+        let chosen = if ui.accent.trim().is_empty() {
+            ui.theme.accent()
+        } else {
+            ui.accent.as_str()
+        };
+        // Without 24-bit colour, RGB is garbled, so the nearest of the 256
+        // basic colours is used instead of dropping the theme for plain red.
+        let accent = parse_hex(chosen)
+            .map(|rgb| if truecolor { rgb } else { nearest_256(rgb) })
             .unwrap_or(Color::Red);
         let mut symbols = Symbols::of(ui.symbols);
         if ui.plain_spinner {
@@ -116,6 +124,17 @@ impl Theme {
 
     pub fn heading(self) -> Style {
         Style::new().fg(self.accent).add_modifier(Modifier::BOLD)
+    }
+
+    /// A show's name, set apart from body text.
+    ///
+    /// A terminal draws one font size, so weight and colour carry the
+    /// hierarchy: the name is bold, accented and underlined, which reads as a
+    /// heading under a poster without needing a larger font.
+    pub fn title(self) -> Style {
+        Style::new()
+            .fg(self.accent)
+            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
     }
 
     pub fn selected(self) -> Style {
@@ -139,9 +158,48 @@ fn parse_hex(hex: &str) -> Option<Color> {
     Some(Color::Rgb(channel(0)?, channel(2)?, channel(4)?))
 }
 
+/// The closest colour a 256-colour terminal can show.
+///
+/// The indexed palette is a 6x6x6 cube of levels plus a grey ramp. Matching on
+/// the cube alone puts dark colours on the wrong side of black, so greys close
+/// to the input are considered too, and are usually the better match.
+fn nearest_256(rgb: Color) -> Color {
+    let Color::Rgb(r, g, b) = rgb else {
+        return Color::Red;
+    };
+    const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    let near = |value: u8| -> usize {
+        LEVELS
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, level)| level.abs_diff(value))
+            .map(|(index, _)| index)
+            .unwrap_or(0)
+    };
+    let distance = |candidate: (u8, u8, u8)| -> u32 {
+        let (cr, cg, cb) = candidate;
+        let d = |x: u8, y: u8| (i32::from(x) - i32::from(y)).unsigned_abs();
+        d(r, cr) * d(r, cr) + d(g, cg) * d(g, cg) + d(b, cb) * d(b, cb)
+    };
+    let (ir, ig, ib) = (near(r), near(g), near(b));
+    let cube = (LEVELS[ir], LEVELS[ig], LEVELS[ib]);
+    // The 24-step grey ramp, quantised, is the better match for pale colors.
+    let average = (u16::from(r) + u16::from(g) + u16::from(b)) / 3;
+    let step = ((u32::from(average).saturating_sub(8)) / 10).min(23) as u8;
+    let level = 8 + step * 10;
+    let grey = (level, level, level);
+    // 232..=255 are the grey ramp; the cube starts at 16.
+    if distance(grey) < distance(cube) {
+        Color::Indexed(232 + step)
+    } else {
+        Color::Indexed(16 + 36 * ir as u8 + 6 * ig as u8 + ib as u8)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::ThemePreset;
 
     #[test]
     fn a_font_without_braille_keeps_every_other_character() {
@@ -178,5 +236,63 @@ mod tests {
 
         let with_braille = UiConfig::default();
         assert_eq!(Theme::new(&with_braille).symbols.spinner, UNICODE.spinner);
+    }
+
+    /// A terminal with 24-bit colour, so the exact RGB is used.
+    fn truecolor_ui(theme: ThemePreset) -> UiConfig {
+        UiConfig {
+            theme,
+            truecolor: Some(true),
+            ..UiConfig::default()
+        }
+    }
+
+    #[test]
+    fn each_theme_has_its_own_accent() {
+        for theme in ThemePreset::ALL {
+            let colour = Theme::new(&truecolor_ui(theme)).accent;
+            assert_eq!(
+                colour,
+                parse_hex(theme.accent()).unwrap(),
+                "{} did not apply",
+                theme.name()
+            );
+        }
+        // No two presets look the same.
+        let mut seen: Vec<Color> = ThemePreset::ALL
+            .iter()
+            .map(|theme| Theme::new(&truecolor_ui(*theme)).accent)
+            .collect();
+        seen.sort_by_key(|colour| format!("{colour:?}"));
+        seen.dedup();
+        assert_eq!(seen.len(), ThemePreset::ALL.len());
+    }
+
+    #[test]
+    fn an_explicit_accent_wins_over_the_theme() {
+        let ui = UiConfig {
+            theme: ThemePreset::Mono,
+            accent: "#00ff00".into(),
+            truecolor: Some(true),
+            ..UiConfig::default()
+        };
+        assert_eq!(Theme::new(&ui).accent, Color::Rgb(0, 255, 0));
+    }
+
+    #[test]
+    fn a_terminal_without_truecolor_still_gets_its_theme() {
+        // 256 colours cannot show exact RGB. The nearest indexed colour keeps
+        // the theme's hue instead of dropping everything for plain red.
+        let ui = UiConfig {
+            theme: ThemePreset::Ocean,
+            truecolor: Some(false),
+            ..UiConfig::default()
+        };
+        let accent = Theme::new(&ui).accent;
+        let Color::Indexed(index) = accent else {
+            panic!("expected an indexed colour, got {accent:?}");
+        };
+        assert_ne!(index, 1, "fell back to the basic red");
+        assert_eq!(accent, nearest_256(parse_hex("#2e86de").unwrap()));
     }
 }

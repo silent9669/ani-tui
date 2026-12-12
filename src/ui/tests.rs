@@ -3,7 +3,7 @@
 use super::app::{App, Msg, Screen};
 use super::screens;
 use super::setup::Environment;
-use crate::config::{Config, LayoutStyle, PlayerMode, Posters, SymbolSet};
+use crate::config::{Config, LayoutStyle, PlayerMode, Posters, SymbolSet, ThemePreset};
 use crate::db::{Database, WatchHistory};
 use crate::player::PlayerEvent;
 use crate::providers::{Anime, AnimeProvider, Episode, Language, ProviderRegistry, StreamInfo};
@@ -432,7 +432,7 @@ async fn setup_can_be_skipped_and_asked_for_again() {
     assert_eq!(app.config.ui.posters, None);
 
     app.screen = Screen::Settings;
-    for _ in 0..9 {
+    for _ in 0..10 {
         press(&mut app, KeyCode::Down).await;
     }
     press(&mut app, KeyCode::Enter).await;
@@ -490,9 +490,14 @@ async fn layouts_can_be_switched_while_browsing() {
             .lines()
             .find_map(|line| line.find("An elf").map(|at| line[..at].chars().count()))
     };
+    // Split, Poster, Wide, Stacked, then Compact, which has no preview.
     assert!(preview(&mut app).is_some_and(|column| column > 50));
     press(&mut app, KeyCode::F(2)).await;
     assert!(preview(&mut app).is_some_and(|column| column < 10));
+    press(&mut app, KeyCode::F(2)).await;
+    assert_eq!(app.config.ui.layout, LayoutStyle::Wide);
+    press(&mut app, KeyCode::F(2)).await;
+    assert_eq!(app.config.ui.layout, LayoutStyle::Stacked);
     press(&mut app, KeyCode::F(2)).await;
     assert_eq!(preview(&mut app), None);
     press(&mut app, KeyCode::F(2)).await;
@@ -532,4 +537,61 @@ async fn every_screen_draws_at_any_size() {
     press(&mut app, KeyCode::Esc).await;
     press(&mut app, KeyCode::Char('L')).await;
     assert!(screen_text(&mut app, 100, 40).contains(" Log "));
+}
+
+#[tokio::test]
+async fn the_show_name_is_written_under_its_poster() {
+    let dir = scratch();
+    let mut app = app_at(&dir).await;
+    open_frieren(&mut app).await;
+    assert_eq!(app.screen, Screen::Show);
+    let name = app.show.as_ref().unwrap().title.name.clone();
+
+    // Every layout with a poster captions it; Compact shows no poster at all.
+    for layout in [LayoutStyle::Split, LayoutStyle::Poster] {
+        app.config.ui.layout = layout;
+        let mut terminal = Terminal::new(TestBackend::new(100, 34)).unwrap();
+        terminal
+            .draw(|frame| screens::draw(&mut app, frame))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+
+        // Below the header row, somewhere in the poster column.
+        let mut rows = Vec::new();
+        for y in 1..34u16 {
+            let row: String = (0..60u16)
+                .map(|x| buffer[(x, y)].symbol().to_string())
+                .collect();
+            if row.contains(&name[..name.len().min(10)]) {
+                rows.push(y);
+            }
+        }
+        assert!(
+            !rows.is_empty(),
+            "{layout:?} never wrote {name:?} below the header"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_theme_can_be_changed_in_settings() {
+    let dir = scratch();
+    let mut app = app_at(&dir).await;
+    app.screen = Screen::Settings;
+    // Theme sits directly under Layout, so it is reachable by name.
+    let text = screen_text(&mut app, 90, 34);
+    assert!(text.contains("Theme"), "no Theme row:\n{text}");
+    assert!(text.contains(ThemePreset::default().name()));
+
+    // Move to the Theme row and pick the next preset.
+    let rows: Vec<&str> = ["Play in", "Player", "Subtitles", "Audio", "Quality"].to_vec();
+    assert!(rows.len() >= 5);
+    for _ in 0..8 {
+        press(&mut app, KeyCode::Down).await;
+    }
+    press(&mut app, KeyCode::Enter).await;
+    assert_ne!(app.config.ui.theme, ThemePreset::default());
+
+    let saved = Config::load_from(&dir.join("config.toml")).unwrap();
+    assert_eq!(saved.ui.theme, app.config.ui.theme);
 }

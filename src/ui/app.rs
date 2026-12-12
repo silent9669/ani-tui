@@ -288,7 +288,7 @@ impl App {
             if std::mem::take(&mut self.setup_requested) {
                 let outputs = Player::terminal_outputs(self.config.player.command.as_deref());
                 let detected = self.covers.detect(outputs.as_deref());
-                let environment = self.covers.environment(detected);
+                let environment = self.covers.environment();
                 self.start_setup(detected, outputs, environment);
             }
             if std::mem::take(&mut self.ask_terminal) {

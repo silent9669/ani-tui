@@ -623,4 +623,20 @@ mod tests {
         assert!(!Output::Tct.sharp());
         assert!(Output::Kitty.sharp());
     }
+
+    #[test]
+    fn a_terminal_mpv_can_draw_for_is_offered_full_pictures() {
+        // What `environment` reports after `detect` promoted the picker to what
+        // mpv can draw: the setup must suggest a full picture, not half blocks.
+        let promoted = environment(Some(Posters::Kitty), Some((10, 20)));
+        assert_eq!(recommended(promoted), Posters::Kitty);
+        assert_eq!(
+            poster_choices(SymbolSet::Nerd, promoted).first(),
+            Some(&Posters::Kitty)
+        );
+
+        // A terminal with no graphics at all still gets a usable suggestion.
+        let none = environment(None, Some((10, 20)));
+        assert_eq!(recommended(none), Posters::Blocks);
+    }
 }
