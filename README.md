@@ -2,7 +2,7 @@
 
 A Netflix-inspired TUI (Terminal User Interface) for streaming anime.
 
-![Version](https://img.shields.io/badge/version-4.1.0-blue.svg)
+![Version](https://img.shields.io/badge/version-4.1.1-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg)
 
 ## Features
@@ -106,9 +106,16 @@ The first start walks through a short setup:
 4. Which layout to use, with a preview
 5. Whether a test video plays inside the terminal, if mpv is installed
 
+Each step says what it measured about the terminal (graphics, cell size, color)
+and starts on the choice that suits it, which you can change. The test video is
+a moving box over a one-pixel grid: the grid is only visible at full resolution,
+so a sharp picture means graphics and a blocky one means colored text.
+
 Run it again from Settings or with `ani-tui --setup`. Press `Esc` to skip.
 
-Playback inside the terminal (`t`) uses mpv: Kitty or Sixel graphics where they work, and colored text elsewhere.
+Playback inside the terminal (`t`) uses the video output you played and agreed
+on, falling back to colored text until one is chosen. Full resolution needs a
+terminal that draws Kitty or Sixel graphics.
 
 ## Documentation
 

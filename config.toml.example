@@ -15,6 +15,10 @@ vsmov = true     # Vietnamese
 [player]
 mode = "window"       # "window" or "terminal" (video inside the terminal)
 # command = "mpv"     # or "/Applications/IINA.app/Contents/MacOS/iina-cli"
+# How mpv draws inside the terminal. "kitty" and "sixel" are full resolution;
+# "tct" is coloured text and looks blocky. Leave it out until the setup
+# (ani-tui --setup) has played a test video and agreed on one.
+# terminal_video = "kitty"   # "kitty", "sixel" or "tct"
 quality = "best"      # "best" or "low"
 audio = "ja"          # "ja", "en" or "vi"
 subtitles = "en"      # "en" or "vi"

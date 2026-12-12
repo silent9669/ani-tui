@@ -27,7 +27,7 @@ pub fn draw(app: &mut App, frame: &mut Frame, area: Rect) {
         Step::Posters { .. } | Step::Layout => area.height.saturating_sub(8).min(16),
         _ => 1,
     };
-    let [_, question, _, sample, _, keys, _] = Layout::vertical([
+    let [_, question, detail, sample, _, keys, _] = Layout::vertical([
         Constraint::Fill(1),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -38,14 +38,19 @@ pub fn draw(app: &mut App, frame: &mut Frame, area: Rect) {
     ])
     .areas(area);
 
-    let (text, answers) = describe(app, &setup);
+    let (text, detail_text, keys_text) = describe(app, &setup);
     frame.render_widget(Line::styled(text, app.theme.heading()).centered(), question);
-    frame.render_widget(Line::styled(answers, app.theme.dim()).centered(), keys);
+    frame.render_widget(
+        Line::styled(detail_text, app.theme.dim()).centered(),
+        detail,
+    );
+    frame.render_widget(Line::styled(keys_text, app.theme.dim()).centered(), keys);
     draw_sample(app, &mut setup, frame, sample);
     app.setup = Some(setup);
 }
 
-fn describe(app: &App, setup: &Setup) -> (String, String) {
+/// The question, what the current choice means, and the keys to press.
+fn describe(app: &App, setup: &Setup) -> (String, String, String) {
     let yes_no = |yes: &str, no: &str| format!("y {yes}   n {no}   Esc skip");
     let pick = || {
         let arrows = if app.theme.symbols.ascii {
@@ -55,16 +60,37 @@ fn describe(app: &App, setup: &Setup) -> (String, String) {
         };
         format!("{arrows} change   Enter choose   Esc skip")
     };
+    let measured = setup.environment;
     match &setup.step {
-        Step::Symbols | Step::Icons => (
-            match setup.step {
-                Step::Symbols => "Are all of these clear?",
-                _ => "Are these four icons?",
-            }
-            .to_string(),
+        Step::Symbols | Step::Icons | Step::Spinner => {
+            let (question, detail) = match setup.step {
+                Step::Symbols => (
+                    "Are all of these clear?",
+                    "box drawing, play and spinner marks",
+                ),
+                Step::Icons => (
+                    "Are these four icons?",
+                    "a Nerd Font adds icons; skip it if they are boxes",
+                ),
+                _ => (
+                    "Does this spin clearly?",
+                    "loading marks; many fonts have none, and plain text will do",
+                ),
+            };
+            (
+                question.to_string(),
+                detail.to_string(),
+                yes_no("yes", "no"),
+            )
+        }
+        Step::Colour => (
+            "Is this a smooth fade?".to_string(),
+            format!(
+                "your terminal reported 24-bit colour: {}",
+                it_is(measured.truecolor)
+            ),
             yes_no("yes", "no"),
         ),
-        Step::Colour => ("Is this a smooth fade?".to_string(), yes_no("yes", "no")),
         Step::Posters { choices, at } => {
             let name = match choices[*at] {
                 Posters::Kitty => "Full image (Kitty)",
@@ -74,30 +100,70 @@ fn describe(app: &App, setup: &Setup) -> (String, String) {
                 Posters::Ascii => "ASCII art",
                 Posters::Auto | Posters::Off => "No image",
             };
-            (format!("Posters: {name}"), pick())
+            let detail = match choices[*at] {
+                Posters::Kitty | Posters::Sixel | Posters::Iterm2 => {
+                    "sharpest, drawn by the terminal itself"
+                }
+                Posters::Blocks => "coloured half blocks: two pixels per character",
+                Posters::Ascii => "text only, readable in any font size",
+                Posters::Auto | Posters::Off => "no picture, the least to go wrong",
+            };
+            (
+                format!("Posters: {name}"),
+                format!("{detail} · {}", measured.cell_note()),
+                pick(),
+            )
         }
-        Step::Layout => (format!("Layout: {}", app.config.ui.layout.name()), pick()),
-        Step::Video { at, played: false } => (
-            format!(
-                "Test video inside this terminal? ({})",
-                setup.output(*at).unwrap_or_default()
-            ),
-            yes_no("play", "keep the window"),
+        Step::Layout => (
+            format!("Layout: {}", app.config.ui.layout.name()),
+            "how the list and the poster share the screen".to_string(),
+            pick(),
         ),
+        Step::Video { at, played: false } => {
+            let output = setup.output(*at);
+            let name = output.map_or("", |output| output.name());
+            let detail = output.map_or_else(
+                || "no video output found".to_string(),
+                |output| {
+                    let more = if setup.hidden_outputs() {
+                        "   ·   a tries the rest"
+                    } else {
+                        ""
+                    };
+                    format!("{}{more}", output.describe())
+                },
+            );
+            (
+                format!("Play episodes inside this terminal? ({name})"),
+                detail,
+                yes_no("try it", "keep the window"),
+            )
+        }
         Step::Video { at, played: true } => {
             let no = match setup.output(at + 1) {
                 Some(_) => "try another",
                 None => "no, use a window",
             };
             (
-                "Play episodes here in the terminal?".to_string(),
+                "Did it play, and did it look sharp?".to_string(),
+                "a sharp picture means full resolution, not coloured text".to_string(),
                 yes_no("yes", no),
             )
         }
         Step::NoPlayer => (
             format!("Playing inside the terminal needs mpv: {INSTALL_MPV}"),
+            "episodes will open in a window until it is installed".to_string(),
             "Enter continue".to_string(),
         ),
+    }
+}
+
+/// Words the measurement for a sentence the wizard says.
+fn it_is(yes: bool) -> &'static str {
+    if yes {
+        "it does"
+    } else {
+        "it does not"
     }
 }
 
@@ -110,6 +176,9 @@ fn draw_sample(app: &mut App, setup: &mut Setup, frame: &mut Frame, area: Rect) 
             Line::raw("\u{f04b}   \u{f00c}   \u{f004}   \u{f005}").centered(),
             area,
         ),
+        // The whole frame the spinner is drawn in, so a font without Braille
+        // shows what would be wrong rather than one isolated box.
+        Step::Spinner => frame.render_widget(Line::raw("⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧").centered(), area),
         Step::Colour => {
             // Sent as 24-bit colour on purpose: that is what is being tested.
             let width = area.width.min(48);

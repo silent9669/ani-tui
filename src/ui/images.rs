@@ -1,6 +1,7 @@
 //! Cover art, drawn with whatever graphics protocol the terminal has.
 
 use super::app::Msg;
+use super::setup::Environment;
 use crate::config::Posters;
 use crate::db::Database;
 use image::{imageops::FilterType, DynamicImage, Rgb, RgbImage};
@@ -85,17 +86,35 @@ impl Covers {
 
     /// Asks the terminal what it can draw. Only the first call does anything,
     /// and it must not run while something else is reading input.
-    pub fn detect(&mut self) -> ProtocolType {
+    ///
+    /// `terminal_outputs` is what mpv said it can draw inside this terminal.
+    /// Some terminals answer the graphics query in a form this library does
+    /// not recognise and are reported as half blocks, though they draw
+    /// pictures perfectly well (the terminal this was reported on does). mpv
+    /// has already asked the terminal the same question and its answer is the
+    /// one that decides whether a video will be visible, so it wins when the
+    /// query found no graphics of its own.
+    pub fn detect(&mut self, terminal_outputs: Option<&[String]>) -> ProtocolType {
         if let Some(detected) = self.detected {
             return detected;
         }
-        match Picker::from_query_stdio() {
-            Ok(picker) => self.picker = picker,
-            Err(error) => tracing::warn!("Image detection failed: {error}"),
+        // A terminal that never answered keeps the half-block picker it
+        // started with; mpv may still know better below.
+        if let Ok(picker) = Picker::from_query_stdio() {
+            self.picker = picker;
+        } else {
+            tracing::warn!("Image detection failed; using half blocks");
         }
         // Warp mangles Kitty graphics but draws the iTerm2 protocol well.
         if std::env::var("TERM_PROGRAM").is_ok_and(|name| name == "WarpTerminal") {
             self.picker.set_protocol_type(ProtocolType::Iterm2);
+        } else if self.picker.protocol_type() == ProtocolType::Halfblocks {
+            if let Some(protocol) = Self::drawn_by_mpv(terminal_outputs) {
+                tracing::info!(
+                    "The terminal reported no graphics; drawing {protocol:?} as mpv can"
+                );
+                self.picker.set_protocol_type(protocol);
+            }
         }
         // An unanswered query (seen in tmux) leaves a thread reading input, so
         // the next keys are lost. This request is one every terminal answers,
@@ -110,12 +129,31 @@ impl Covers {
         detected
     }
 
+    /// The graphics protocol mpv offered, if the terminal draws one.
+    fn drawn_by_mpv(terminal_outputs: Option<&[String]>) -> Option<ProtocolType> {
+        let outputs = terminal_outputs?;
+        ["kitty", "sixel"]
+            .into_iter()
+            .find(|wanted| outputs.iter().any(|output| output == wanted))
+            .map(|wanted| match wanted {
+                "kitty" => ProtocolType::Kitty,
+                _ => ProtocolType::Sixel,
+            })
+    }
+
     pub fn mode(&self) -> Posters {
         self.mode
     }
 
-    /// Switches how posters are drawn. `ask` allows querying the terminal.
-    pub fn set_mode(&mut self, mode: Posters, color: bool, ask: bool) {
+    /// Switches how posters are drawn. `ask` allows querying the terminal, and
+    /// `terminal_outputs` is what mpv said it can draw inside it.
+    pub fn set_mode(
+        &mut self,
+        mode: Posters,
+        color: bool,
+        ask: bool,
+        terminal_outputs: Option<&[String]>,
+    ) {
         (self.mode, self.color) = (mode, color);
         let wanted = match mode {
             Posters::Auto => None,
@@ -126,8 +164,10 @@ impl Covers {
             Posters::Ascii | Posters::Off => return self.redraw(),
         };
         // Graphics also need the real cell size, which only the query gives.
+        // The first call decides the protocol, so mpv's answer is passed here
+        // rather than only where the setup asks.
         if ask && mode != Posters::Blocks {
-            self.detect();
+            self.detect(terminal_outputs);
         }
         if let Some(protocol) = wanted.or(self.detected) {
             self.picker.set_protocol_type(protocol);
@@ -140,12 +180,30 @@ impl Covers {
         self.mode != Posters::Off
     }
 
-    /// The mpv video outputs to try for playing inside this terminal.
+    /// The mpv video output for this terminal, when the setup has not chosen
+    /// one. Guessing a graphics protocol here is how a terminal that cannot
+    /// draw it ended up with a frozen picture, so text is the safe answer.
     pub fn video_output(&self) -> &'static str {
         match self.picker.protocol_type() {
-            ProtocolType::Kitty => "kitty,tct",
-            ProtocolType::Sixel => "sixel,tct",
+            ProtocolType::Kitty => "kitty",
+            ProtocolType::Sixel => "sixel",
             _ => "tct",
+        }
+    }
+
+    /// What the terminal reported about itself, for the setup to explain.
+    pub fn environment(&self, detected: ProtocolType) -> Environment {
+        let cell = self.picker.font_size();
+        Environment {
+            protocol: match detected {
+                ProtocolType::Kitty => Some(Posters::Kitty),
+                ProtocolType::Sixel => Some(Posters::Sixel),
+                ProtocolType::Iterm2 => Some(Posters::Iterm2),
+                ProtocolType::Halfblocks => None,
+            },
+            cell: (cell.width > 0 && cell.height > 0).then_some((cell.width, cell.height)),
+            truecolor: self.color,
+            unicode: true,
         }
     }
 
@@ -401,5 +459,37 @@ mod tests {
         };
         assert!(decode(png(8)).is_some());
         assert!(decode(png(6001)).is_none());
+    }
+
+    #[test]
+    fn mpv_graphics_are_trusted_when_the_terminal_reports_none() {
+        // Some terminals answer the graphics query in a form this library does
+        // not parse and are reported as half blocks, though they draw pictures.
+        let outputs = vec!["kitty".to_string(), "tct".to_string()];
+        assert_eq!(
+            Covers::drawn_by_mpv(Some(&outputs)),
+            Some(ProtocolType::Kitty)
+        );
+
+        let outputs = vec!["sixel".to_string(), "tct".to_string()];
+        assert_eq!(
+            Covers::drawn_by_mpv(Some(&outputs)),
+            Some(ProtocolType::Sixel)
+        );
+
+        // Kitty is the sharper of the two when mpv offers both.
+        let outputs = vec!["kitty".to_string(), "sixel".to_string(), "tct".to_string()];
+        assert_eq!(
+            Covers::drawn_by_mpv(Some(&outputs)),
+            Some(ProtocolType::Kitty)
+        );
+    }
+
+    #[test]
+    fn text_only_playback_is_not_a_graphics_protocol() {
+        let outputs = vec!["tct".to_string()];
+        assert_eq!(Covers::drawn_by_mpv(Some(&outputs)), None);
+        assert_eq!(Covers::drawn_by_mpv(None), None);
+        assert_eq!(Covers::drawn_by_mpv(Some(&[])), None);
     }
 }

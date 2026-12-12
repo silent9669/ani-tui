@@ -204,6 +204,8 @@ pub struct UiConfig {
     pub layout: LayoutStyle,
     /// Unset means guess from the environment.
     pub truecolor: Option<bool>,
+    /// The font had no Braille patterns, so loading uses `|/-\.`
+    pub plain_spinner: bool,
 }
 
 impl Default for UiConfig {
@@ -216,6 +218,7 @@ impl Default for UiConfig {
             symbols: SymbolSet::default(),
             layout: LayoutStyle::default(),
             truecolor: None,
+            plain_spinner: false,
         }
     }
 }
@@ -288,6 +291,15 @@ mod tests {
             Posters::Ascii
         );
         assert!(!Config::default().ui.setup_done);
+    }
+
+    #[test]
+    fn a_config_from_before_the_spinner_setting_still_loads() {
+        // Files written by 4.1.0 and earlier have no `plain_spinner`.
+        let old = "[ui]\nsetup_done = true\nsymbols = \"nerd\"\n";
+        let config: Config = toml::from_str(old).expect("old config should load");
+        assert!(!config.ui.plain_spinner);
+        assert_eq!(config.ui.symbols, SymbolSet::Nerd);
     }
 
     #[test]
