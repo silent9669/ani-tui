@@ -3,7 +3,9 @@
 use super::app::{App, Msg, Screen};
 use super::screens;
 use super::setup::Environment;
-use crate::config::{Config, LayoutStyle, PlayerMode, Posters, SymbolSet, ThemePreset};
+use crate::config::{
+    Config, LayoutStyle, PlayerMode, Posters, SubtitleLanguage, SymbolSet, ThemePreset,
+};
 use crate::db::{Database, WatchHistory};
 use crate::player::PlayerEvent;
 use crate::providers::{Anime, AnimeProvider, Episode, Language, ProviderRegistry, StreamInfo};
@@ -231,7 +233,7 @@ async fn finishing_an_episode_marks_it_and_plays_the_next() {
     let dir = scratch();
     let mut app = app_at(&dir).await;
     open_frieren(&mut app).await;
-    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Char('s')).await;
     settle(&mut app).await;
     press(&mut app, KeyCode::Enter).await;
     settle(&mut app).await;
@@ -594,4 +596,37 @@ async fn the_theme_can_be_changed_in_settings() {
 
     let saved = Config::load_from(&dir.join("config.toml")).unwrap();
     assert_eq!(saved.ui.theme, app.config.ui.theme);
+}
+
+#[tokio::test]
+async fn tab_switches_english_and_vietnamese_subtitles_on_the_show_screen() {
+    let dir = scratch();
+    let mut app = app_at(&dir).await;
+    open_frieren(&mut app).await;
+    assert_eq!(app.screen, Screen::Show);
+
+    app.config.player.subtitles = SubtitleLanguage::English;
+    press(&mut app, KeyCode::Tab).await;
+    assert_eq!(app.config.player.subtitles, SubtitleLanguage::Vietnamese);
+    press(&mut app, KeyCode::Tab).await;
+    assert_eq!(app.config.player.subtitles, SubtitleLanguage::English);
+    // The choice is saved, not just held for this run.
+    let saved = Config::load_from(&dir.join("config.toml")).unwrap();
+    assert_eq!(saved.player.subtitles, SubtitleLanguage::English);
+
+    // The screen says which one is on, next to the key that changes it.
+    let text = screen_text(&mut app, 100, 30);
+    assert!(text.contains("Tab to switch"), "{text}");
+}
+
+#[tokio::test]
+async fn the_source_still_switches_with_its_own_key() {
+    let dir = scratch();
+    let mut app = app_at(&dir).await;
+    open_frieren(&mut app).await;
+    let before = app.show.as_ref().unwrap().source;
+    press(&mut app, KeyCode::Char('s')).await;
+    settle(&mut app).await;
+    let after = app.show.as_ref().unwrap().source;
+    assert_ne!(before, after, "s should move to the next source");
 }
