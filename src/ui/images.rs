@@ -191,19 +191,28 @@ impl Covers {
         }
     }
 
-    /// What the terminal reported about itself, for the setup to explain.
-    pub fn environment(&self, detected: ProtocolType) -> Environment {
+    /// What the terminal can draw, for the setup to explain and recommend from.
+    ///
+    /// This reports the picker's protocol, not the raw query: `detect` may have
+    /// promoted it to what mpv can draw. Reading the query instead is how the
+    /// setup suggested half blocks while video played at full resolution.
+    pub fn environment(&self) -> Environment {
         let cell = self.picker.font_size();
         Environment {
-            protocol: match detected {
-                ProtocolType::Kitty => Some(Posters::Kitty),
-                ProtocolType::Sixel => Some(Posters::Sixel),
-                ProtocolType::Iterm2 => Some(Posters::Iterm2),
-                ProtocolType::Halfblocks => None,
-            },
+            protocol: Self::posters_for(self.picker.protocol_type()),
             cell: (cell.width > 0 && cell.height > 0).then_some((cell.width, cell.height)),
             truecolor: self.color,
             unicode: true,
+        }
+    }
+
+    /// The poster style a graphics protocol corresponds to, or none of them.
+    fn posters_for(protocol: ProtocolType) -> Option<Posters> {
+        match protocol {
+            ProtocolType::Kitty => Some(Posters::Kitty),
+            ProtocolType::Sixel => Some(Posters::Sixel),
+            ProtocolType::Iterm2 => Some(Posters::Iterm2),
+            ProtocolType::Halfblocks => None,
         }
     }
 
@@ -491,5 +500,23 @@ mod tests {
         assert_eq!(Covers::drawn_by_mpv(Some(&outputs)), None);
         assert_eq!(Covers::drawn_by_mpv(None), None);
         assert_eq!(Covers::drawn_by_mpv(Some(&[])), None);
+    }
+
+    #[test]
+    fn a_protocol_maps_to_the_matching_poster_style() {
+        assert_eq!(
+            Covers::posters_for(ProtocolType::Kitty),
+            Some(Posters::Kitty)
+        );
+        assert_eq!(
+            Covers::posters_for(ProtocolType::Sixel),
+            Some(Posters::Sixel)
+        );
+        assert_eq!(
+            Covers::posters_for(ProtocolType::Iterm2),
+            Some(Posters::Iterm2)
+        );
+        // Half blocks are not a graphics protocol, so there is nothing to offer.
+        assert_eq!(Covers::posters_for(ProtocolType::Halfblocks), None);
     }
 }

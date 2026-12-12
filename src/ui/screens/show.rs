@@ -20,9 +20,11 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
 
     let layout = app.config.ui.layout;
     let posters = app.covers.enabled() && body.width >= 60;
-    let [cover, text, episodes] = areas(layout, body, posters);
+    let [cover, caption, text, episodes] = areas(layout, body, posters);
     app.covers.render(frame, cover, title.cover_url());
-
+    if layout != LayoutStyle::Compact {
+        draw_caption(app, frame, caption, &title.name);
+    }
     let Some(show) = app.show.as_ref() else {
         return;
     };
@@ -74,8 +76,26 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
     draw_episodes(app, frame, episodes);
 }
 
-/// Where the poster, the details and the episodes go.
-fn areas(layout: LayoutStyle, body: Rect, posters: bool) -> [Rect; 3] {
+/// The show's name under its poster, where it is read as a caption.
+///
+/// A poster on its own says what a show looks like but not what it is called,
+/// so the name sits directly beneath it, set apart from the details beside it.
+fn draw_caption(app: &App, frame: &mut Frame, area: Rect, name: &str) {
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    let caption = Rect {
+        height: area.height.min(2),
+        ..area
+    };
+    frame.render_widget(
+        Paragraph::new(Line::styled(name.to_string(), app.theme.title())).wrap(Wrap { trim: true }),
+        caption,
+    );
+}
+
+/// Where the poster, its caption, the details and the episodes go.
+fn areas(layout: LayoutStyle, body: Rect, posters: bool) -> [Rect; 4] {
     let beside = |area: Rect, width: u16| {
         let width = if posters { width } else { 0 };
         let [cover, _, rest] = Layout::horizontal([
@@ -90,21 +110,54 @@ fn areas(layout: LayoutStyle, body: Rect, posters: bool) -> [Rect; 3] {
         Layout::vertical([Constraint::Length(top), Constraint::Min(0)]).areas(area)
     };
     let details = |height: u16| (height * 2 / 5).clamp(6, 14);
+    // The poster keeps the top of its column and the name goes underneath it,
+    // inside the same area, so the caption cannot fall into the episode list.
+    let captioned = |column: Rect| -> (Rect, Rect) {
+        if !posters || column.height < 8 || column.width == 0 {
+            return (column, Rect::default());
+        }
+        let [poster, name] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(column);
+        (poster, name)
+    };
     match layout {
         LayoutStyle::Split => {
             let [info, episodes] = stacked(body, details(body.height));
-            let (cover, text) = beside(info, info.height * 4 / 3);
-            [cover, text, episodes]
+            let (column, text) = beside(info, info.height * 4 / 3);
+            let (cover, caption) = captioned(column);
+            [cover, caption, text, episodes]
         }
         LayoutStyle::Poster => {
             let width = (body.width * 2 / 5).min(body.height.saturating_mul(4) / 3);
-            let (cover, rest) = beside(body, width);
+            let (column, rest) = beside(body, width);
             let [text, episodes] = stacked(rest, details(rest.height));
-            [cover, text, episodes]
+            let (cover, caption) = captioned(column);
+            [cover, caption, text, episodes]
+        }
+        // A big poster and its details along the top, so the episode list
+        // gets the whole width underneath.
+        LayoutStyle::Wide => {
+            let [top, episodes] = stacked(body, details(body.height).max(12));
+            let (column, text) = beside(top, top.height * 4 / 3);
+            let (cover, caption) = captioned(column);
+            [cover, caption, text, episodes]
+        }
+        // One column, poster first: for a narrow terminal or a small window.
+        LayoutStyle::Stacked => {
+            let [top, episodes] = stacked(body, details(body.height).max(10));
+            let [column, name, text] = Layout::vertical([
+                Constraint::Min(0),
+                Constraint::Length(if posters { 2 } else { 0 }),
+                Constraint::Length(4),
+            ])
+            .areas(top);
+            let (cover, caption) = captioned(column);
+            let caption = if caption.height > 0 { caption } else { name };
+            [cover, caption, text, episodes]
         }
         LayoutStyle::Compact => {
             let [text, episodes] = stacked(body, 4);
-            [Rect::default(), text, episodes]
+            [Rect::default(), Rect::default(), text, episodes]
         }
     }
 }

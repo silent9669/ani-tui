@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.1.2] - 2026-12-12
+### Added
+- Two more layouts: **Wide** (poster and details on top, the episode list across
+  the full width) and **Stacked** (one column, for narrow terminals and split
+  panes). Press `p` to cycle.
+- Five themes — Crimson, Ocean, Forest, Amber and Mono — in Settings under
+  `Theme`. `accent` in `config.toml` still overrides the colour.
+- The show's name is written under its poster, set apart in bold and colour, so
+  a poster is never left without its title.
+
+### Fixed
+- Posters suggested half blocks on terminals that play sharp video. The setup
+  read the raw image query, but the query is only one of two signals: when it
+  finds nothing, mpv's answer decides. Both now use the same answer, so a
+  terminal that draws sharp video gets full pictures too.
+
+### Changed
+- The README lists which terminals get sharp video and full posters, and notes
+  that `tmux`, `screen` and `ssh` only forward graphics if the terminal and the
+  multiplexer are configured for it.
+
 ## [4.1.1] - 2026-12-12
 ### Fixed
 - Video inside the terminal looked blocky on a terminal that draws Kitty graphics but answers the image query in a form the image library does not read. When the query reports no graphics, mpv's own answer now decides, and the setup and the player can no longer disagree about which protocol to use.

@@ -100,7 +100,13 @@ impl Theme {
                 .is_ok_and(|value| value.contains("truecolor") || value.contains("24bit"))
                 || cfg!(windows)
         });
-        let accent = parse_hex(&ui.accent)
+        // An explicit colour wins; otherwise the preset supplies the hue.
+        let chosen = if ui.accent.trim().is_empty() {
+            ui.theme.accent()
+        } else {
+            ui.accent.as_str()
+        };
+        let accent = parse_hex(chosen)
             .filter(|_| truecolor)
             .unwrap_or(Color::Red);
         let mut symbols = Symbols::of(ui.symbols);
@@ -116,6 +122,17 @@ impl Theme {
 
     pub fn heading(self) -> Style {
         Style::new().fg(self.accent).add_modifier(Modifier::BOLD)
+    }
+
+    /// A show's name, set apart from body text.
+    ///
+    /// A terminal draws one font size, so weight and colour carry the
+    /// hierarchy: the name is bold, accented and underlined, which reads as a
+    /// heading under a poster without needing a larger font.
+    pub fn title(self) -> Style {
+        Style::new()
+            .fg(self.accent)
+            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
     }
 
     pub fn selected(self) -> Style {
@@ -142,6 +159,7 @@ fn parse_hex(hex: &str) -> Option<Color> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::ThemePreset;
 
     #[test]
     fn a_font_without_braille_keeps_every_other_character() {
@@ -178,5 +196,33 @@ mod tests {
 
         let with_braille = UiConfig::default();
         assert_eq!(Theme::new(&with_braille).symbols.spinner, UNICODE.spinner);
+    }
+
+    #[test]
+    fn each_theme_has_its_own_accent() {
+        for theme in ThemePreset::ALL {
+            let ui = UiConfig {
+                theme,
+                ..UiConfig::default()
+            };
+            let colour = Theme::new(&ui).accent;
+            // Every preset parses to a real colour, not the fallback red.
+            assert_eq!(
+                colour,
+                parse_hex(theme.accent()).unwrap(),
+                "{} did not apply",
+                theme.name()
+            );
+        }
+    }
+
+    #[test]
+    fn an_explicit_accent_wins_over_the_theme() {
+        let ui = UiConfig {
+            theme: ThemePreset::Mono,
+            accent: "#00ff00".into(),
+            ..UiConfig::default()
+        };
+        assert_eq!(Theme::new(&ui).accent, Color::Rgb(0, 255, 0));
     }
 }

@@ -171,18 +171,82 @@ pub enum LayoutStyle {
     Split,
     /// A large poster on the left.
     Poster,
+    /// Poster and details on top, episodes across the full width below.
+    Wide,
+    /// Everything in one column, for narrow terminals.
+    Stacked,
     /// Text only panes, the most room for lists and episodes.
     Compact,
 }
 
 impl LayoutStyle {
-    pub const ALL: [Self; 3] = [Self::Split, Self::Poster, Self::Compact];
+    pub const ALL: [Self; 5] = [
+        Self::Split,
+        Self::Poster,
+        Self::Wide,
+        Self::Stacked,
+        Self::Compact,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Split => "Split",
             Self::Poster => "Poster",
+            Self::Wide => "Wide",
+            Self::Stacked => "Stacked",
             Self::Compact => "Compact",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
+}
+
+/// The colour of the interface. `accent` overrides the hue when set.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePreset {
+    /// The Netflix red the interface started with.
+    #[default]
+    Crimson,
+    /// Cool blue, easier on the eyes in a dark room.
+    Ocean,
+    /// Green, for terminals on a light background.
+    Forest,
+    /// Amber, for low-contrast displays.
+    Amber,
+    /// Greys only, for monochrome or colour-blind terminals.
+    Mono,
+}
+
+impl ThemePreset {
+    pub const ALL: [Self; 5] = [
+        Self::Crimson,
+        Self::Ocean,
+        Self::Forest,
+        Self::Amber,
+        Self::Mono,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Crimson => "Crimson",
+            Self::Ocean => "Ocean",
+            Self::Forest => "Forest",
+            Self::Amber => "Amber",
+            Self::Mono => "Mono",
+        }
+    }
+
+    /// The accent colour, which `accent` replaces when it is set.
+    pub fn accent(self) -> &'static str {
+        match self {
+            Self::Crimson => "#e50914",
+            Self::Ocean => "#2e86de",
+            Self::Forest => "#27ae60",
+            Self::Amber => "#e67e22",
+            Self::Mono => "#9e9e9e",
         }
     }
 
@@ -196,6 +260,9 @@ impl LayoutStyle {
 pub struct UiConfig {
     /// Older files turn posters off with this; `posters` wins when present.
     pub images: bool,
+    /// The colour scheme. `accent` overrides its hue when set.
+    pub theme: ThemePreset,
+    /// An explicit colour, which wins over the theme when not empty.
     pub accent: String,
     /// False until the terminal setup has been finished or skipped.
     pub setup_done: bool,
@@ -212,7 +279,8 @@ impl Default for UiConfig {
     fn default() -> Self {
         Self {
             images: true,
-            accent: "#e50914".into(),
+            theme: ThemePreset::default(),
+            accent: String::new(),
             setup_done: false,
             posters: None,
             symbols: SymbolSet::default(),
