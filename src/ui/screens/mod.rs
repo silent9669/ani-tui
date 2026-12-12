@@ -3,6 +3,7 @@
 mod home;
 mod search;
 mod settings;
+mod setup;
 mod show;
 
 use super::app::{App, Overlay, Screen};
@@ -14,8 +15,6 @@ use ratatui::{
     widgets::{Block, Clear, Paragraph, Row, Table},
     Frame,
 };
-
-const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
 pub fn draw(app: &mut App, frame: &mut Frame) {
     let [header, body, status] = Layout::vertical([
@@ -30,6 +29,7 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
         Screen::Search => search::draw(app, frame, header, body),
         Screen::Show => show::draw(app, frame, header, body),
         Screen::Settings => settings::draw(app, frame, header, body),
+        Screen::Setup => return setup::draw(app, frame, frame.area()),
     }
     draw_status(app, frame, status);
     match app.overlay {
@@ -57,13 +57,18 @@ fn draw_header(app: &App, frame: &mut Frame, area: Rect, content: Line) {
     frame.render_widget(Line::styled(hint, app.theme.dim()), keys);
 }
 
-pub(super) fn spinner(app: &App) -> char {
-    SPINNER[app.ticks % SPINNER.len()]
+pub(super) fn spinner(app: &App) -> &'static str {
+    let frames = app.theme.symbols.spinner;
+    frames[app.ticks % frames.len()]
 }
 
 fn draw_status(app: &App, frame: &mut Frame, area: Rect) {
     let playing = app.playing.as_ref().map(|playing| {
-        let what = format!("{} · {}", playing.anime.title, playing.episode.number);
+        let symbols = app.theme.symbols;
+        let what = format!(
+            "{} {} {}",
+            playing.anime.title, symbols.dot, playing.episode.number
+        );
         if playing.started {
             let time = if playing.duration > 0 {
                 format!(
@@ -74,7 +79,10 @@ fn draw_status(app: &App, frame: &mut Frame, area: Rect) {
             } else {
                 String::new()
             };
-            format!("▶ {what}{time}  ({})", playing.anime.provider)
+            format!(
+                "{} {what}{time}  ({})",
+                symbols.play, playing.anime.provider
+            )
         } else {
             format!("{} {what}  ({})", spinner(app), playing.anime.provider)
         }
@@ -151,14 +159,24 @@ fn popup(frame: &mut Frame, width: u16, height: u16) -> Rect {
 
 fn draw_help(app: &App, frame: &mut Frame) {
     let mut rows: Vec<Row> = input::bindings(app.screen)
-        .map(|binding| Row::new([binding.1, binding.2]))
+        .map(|binding| {
+            let mut keys = binding.1.to_string();
+            if app.theme.symbols.ascii {
+                for (arrow, name) in [("↑", "Up"), ("↓", "Down"), ("←", "Left"), ("→", "Right")]
+                {
+                    keys = keys.replace(arrow, name);
+                }
+            }
+            Row::new([keys, binding.2.to_string()])
+        })
         .collect();
     if app.screen == Screen::Show {
-        rows.push(Row::new(["0-9", "Jump to episode"]));
+        rows.push(Row::new(["0-9".to_string(), "Jump to episode".to_string()]));
     }
     let area = popup(frame, 48, rows.len() as u16 + 2);
     let table = Table::new(rows, [Constraint::Length(12), Constraint::Fill(1)]).block(
         Block::bordered()
+            .border_set(app.theme.symbols.border)
             .title(" Keys ")
             .border_style(app.theme.heading()),
     );
@@ -188,6 +206,7 @@ fn draw_log(app: &App, frame: &mut Frame) {
     frame.render_widget(
         Paragraph::new(text).scroll((skipped, 0)).block(
             Block::bordered()
+                .border_set(app.theme.symbols.border)
                 .title(" Log ")
                 .border_style(app.theme.heading()),
         ),

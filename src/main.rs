@@ -18,6 +18,10 @@ struct Cli {
     #[arg(short, long)]
     config: Option<String>,
 
+    /// Check again what this terminal can show
+    #[arg(long)]
+    setup: bool,
+
     /// Enable debug mode
     #[arg(short, long)]
     debug: bool,
@@ -58,6 +62,9 @@ async fn main() -> Result<()> {
         app.set_config_path(path);
     }
 
+    if cli.setup {
+        app.request_setup();
+    }
     if let Some(query) = cli.query {
         app.set_initial_search(query);
     }

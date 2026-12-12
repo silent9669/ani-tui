@@ -1,13 +1,19 @@
 //! Cover art, drawn with whatever graphics protocol the terminal has.
 
 use super::app::Msg;
+use crate::config::Posters;
 use crate::db::Database;
-use image::DynamicImage;
-use ratatui::{layout::Rect, Frame};
+use image::{imageops::FilterType, DynamicImage, Rgb, RgbImage};
+use ratatui::{
+    buffer::Buffer,
+    layout::{Rect, Size},
+    style::Color,
+    Frame,
+};
 use ratatui_image::{
     picker::{Picker, ProtocolType},
     protocol::StatefulProtocol,
-    StatefulImage,
+    Resize, StatefulImage,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,16 +21,44 @@ use tokio::sync::mpsc::UnboundedSender;
 
 const MAX_BYTES: usize = 10 * 1024 * 1024;
 const KEPT: usize = 40;
+/// From dark to light.
+const RAMP: &[u8] = b" .:-=+*#%@";
 
 enum Cover {
     Loading,
     Missing,
-    /// The decoded picture, and its terminal encoding once it has been drawn.
-    Ready(DynamicImage, Option<Box<StatefulProtocol>>),
+    Ready(Box<Picture>),
+}
+
+/// A decoded picture and whatever has been made from it for drawing.
+pub struct Picture {
+    image: DynamicImage,
+    encoded: Option<StatefulProtocol>,
+    /// The picture shrunk to one pixel per character.
+    text: Option<RgbImage>,
+}
+
+impl Picture {
+    pub fn new(image: DynamicImage) -> Self {
+        Self {
+            image,
+            encoded: None,
+            text: None,
+        }
+    }
+
+    /// Drops the terminal encoding, which belongs to one protocol and screen.
+    pub fn redraw(&mut self) {
+        self.encoded = None;
+    }
 }
 
 pub struct Covers {
     picker: Picker,
+    /// What the terminal said it can draw, once asked.
+    detected: Option<ProtocolType>,
+    mode: Posters,
+    color: bool,
     covers: HashMap<String, Cover>,
     db: Arc<Database>,
     client: reqwest::Client,
@@ -35,6 +69,9 @@ impl Covers {
     pub fn new(db: Arc<Database>, tx: UnboundedSender<Msg>) -> Self {
         Self {
             picker: Picker::halfblocks(),
+            detected: None,
+            mode: Posters::Auto,
+            color: true,
             covers: HashMap::new(),
             db,
             client: reqwest::Client::builder()
@@ -46,8 +83,12 @@ impl Covers {
         }
     }
 
-    /// Asks the terminal what it can draw. Call once, before reading keys.
-    pub fn detect(&mut self) {
+    /// Asks the terminal what it can draw. Only the first call does anything,
+    /// and it must not run while something else is reading input.
+    pub fn detect(&mut self) -> ProtocolType {
+        if let Some(detected) = self.detected {
+            return detected;
+        }
         match Picker::from_query_stdio() {
             Ok(picker) => self.picker = picker,
             Err(error) => tracing::warn!("Image detection failed: {error}"),
@@ -56,6 +97,46 @@ impl Covers {
         if std::env::var("TERM_PROGRAM").is_ok_and(|name| name == "WarpTerminal") {
             self.picker.set_protocol_type(ProtocolType::Iterm2);
         }
+        // An unanswered query (seen in tmux) leaves a thread reading input, so
+        // the next keys are lost. This request is one every terminal answers,
+        // which lets that thread finish; a second reply is ignored.
+        if self.picker.capabilities().is_empty() {
+            print!("\x1b[5n");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+        }
+        let detected = self.picker.protocol_type();
+        self.detected = Some(detected);
+        detected
+    }
+
+    pub fn mode(&self) -> Posters {
+        self.mode
+    }
+
+    /// Switches how posters are drawn. `ask` allows querying the terminal.
+    pub fn set_mode(&mut self, mode: Posters, color: bool, ask: bool) {
+        (self.mode, self.color) = (mode, color);
+        let wanted = match mode {
+            Posters::Auto => None,
+            Posters::Kitty => Some(ProtocolType::Kitty),
+            Posters::Sixel => Some(ProtocolType::Sixel),
+            Posters::Iterm2 => Some(ProtocolType::Iterm2),
+            Posters::Blocks => Some(ProtocolType::Halfblocks),
+            Posters::Ascii | Posters::Off => return self.redraw(),
+        };
+        // Graphics also need the real cell size, which only the query gives.
+        if ask && mode != Posters::Blocks {
+            self.detect();
+        }
+        if let Some(protocol) = wanted.or(self.detected) {
+            self.picker.set_protocol_type(protocol);
+        }
+        self.redraw();
+    }
+
+    /// Whether screens should leave room for posters.
+    pub fn enabled(&self) -> bool {
+        self.mode != Posters::Off
     }
 
     /// The mpv video outputs to try for playing inside this terminal.
@@ -67,19 +148,24 @@ impl Covers {
         }
     }
 
+    /// Draws the poster at `url` in the middle of `area`.
     pub fn render(&mut self, frame: &mut Frame, area: Rect, url: &str) {
-        if area.width == 0 || area.height == 0 || !url.starts_with("https://") {
+        if !self.enabled() || area.is_empty() || !url.starts_with("https://") {
             return;
         }
         match self.covers.get_mut(url) {
             None => self.load(url),
-            Some(Cover::Ready(image, protocol)) => {
-                let protocol = protocol.get_or_insert_with(|| {
-                    Box::new(self.picker.new_resize_protocol(image.clone()))
-                });
-                frame.render_stateful_widget(StatefulImage::new(), area, protocol.as_mut());
+            Some(Cover::Ready(picture)) => {
+                draw(picture, &self.picker, self.mode, self.color, frame, area)
             }
             Some(_) => {}
+        }
+    }
+
+    /// Draws a picture that did not come from a source, such as a test card.
+    pub fn render_picture(&self, frame: &mut Frame, area: Rect, picture: &mut Picture) {
+        if self.enabled() && !area.is_empty() {
+            draw(picture, &self.picker, self.mode, self.color, frame, area);
         }
     }
 
@@ -101,16 +187,93 @@ impl Covers {
     }
 
     pub fn loaded(&mut self, url: String, image: Option<DynamicImage>) {
-        let cover = image.map_or(Cover::Missing, |image| Cover::Ready(image, None));
+        let cover = image.map_or(Cover::Missing, |image| {
+            Cover::Ready(Box::new(Picture::new(image)))
+        });
         self.covers.insert(url, cover);
     }
 
     /// Terminal graphics are lost when the screen is handed to another program.
     pub fn redraw(&mut self) {
         for cover in self.covers.values_mut() {
-            if let Cover::Ready(_, protocol) = cover {
-                *protocol = None;
+            if let Cover::Ready(picture) = cover {
+                picture.redraw();
             }
+        }
+    }
+}
+
+fn draw(
+    picture: &mut Picture,
+    picker: &Picker,
+    mode: Posters,
+    color: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    if mode == Posters::Ascii {
+        draw_text(picture, color, frame.buffer_mut(), area);
+        return;
+    }
+    let encoded = picture
+        .encoded
+        .get_or_insert_with(|| picker.new_resize_protocol(picture.image.clone()));
+    let size = encoded.size_for(Resize::Fit(None), area.into());
+    let widget: StatefulImage<StatefulProtocol> = StatefulImage::new();
+    frame.render_stateful_widget(widget, centered(area, size), encoded);
+}
+
+fn centered(area: Rect, size: Size) -> Rect {
+    let (width, height) = (size.width.min(area.width), size.height.min(area.height));
+    Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    }
+}
+
+fn draw_text(picture: &mut Picture, color: bool, buffer: &mut Buffer, area: Rect) {
+    // A character cell is about twice as tall as it is wide.
+    let (width, height) = (picture.image.width(), picture.image.height().max(1));
+    let columns = u32::from(area.width).min(u32::from(area.height) * 2 * width / height);
+    let rows = (columns * height / width.max(1) / 2).min(u32::from(area.height));
+    if columns == 0 || rows == 0 {
+        return;
+    }
+    let fits = picture
+        .text
+        .as_ref()
+        .is_some_and(|text| text.dimensions() == (columns, rows));
+    if !fits {
+        let small = picture
+            .image
+            .resize_exact(columns, rows, FilterType::Triangle);
+        picture.text = Some(small.to_rgb8());
+    }
+    let Some(text) = picture.text.as_ref() else {
+        return;
+    };
+    let target = centered(area, Size::new(columns as u16, rows as u16));
+    let light =
+        |&Rgb([r, g, b]): &Rgb<u8>| (u32::from(r) * 3 + u32::from(g) * 6 + u32::from(b)) / 10;
+    // Use the whole ramp even for a dark or flat picture.
+    let darkest = text.pixels().map(light).min().unwrap_or(0);
+    let range = text.pixels().map(light).max().unwrap_or(255) - darkest;
+    for (x, y, pixel) in text.enumerate_pixels() {
+        let Rgb([r, g, b]) = *pixel;
+        let step = if range == 0 {
+            RAMP.len() - 1
+        } else {
+            (light(pixel) - darkest) as usize * (RAMP.len() - 1) / range as usize
+        };
+        let glyph = RAMP[step];
+        let cell = &mut buffer[(target.x + x as u16, target.y + y as u16)];
+        cell.set_char(char::from(glyph));
+        if color {
+            // Brighten: the character only covers part of its cell.
+            let lift = |channel: u8| channel.saturating_add(channel / 3).saturating_add(30);
+            cell.set_fg(Color::Rgb(lift(r), lift(g), lift(b)));
         }
     }
 }
@@ -174,6 +337,49 @@ mod tests {
             let _ = socket.write_all(body).await;
         });
         reqwest::get(url).await.unwrap()
+    }
+
+    /// Columns left blank on each side, and rows above and below.
+    fn margins(buffer: &Buffer) -> (u16, u16, u16, u16) {
+        let area = buffer.area;
+        let drawn: Vec<(u16, u16)> = (0..area.height)
+            .flat_map(|y| (0..area.width).map(move |x| (x, y)))
+            // Solid half blocks can be a coloured space.
+            .filter(|&(x, y)| {
+                let cell = &buffer[(x, y)];
+                cell.symbol() != " " || cell.bg != Color::Reset
+            })
+            .collect();
+        let xs = drawn.iter().map(|point| point.0);
+        let ys = drawn.iter().map(|point| point.1);
+        (
+            xs.clone().min().unwrap(),
+            area.width - 1 - xs.max().unwrap(),
+            ys.clone().min().unwrap(),
+            area.height - 1 - ys.max().unwrap(),
+        )
+    }
+
+    #[test]
+    fn posters_sit_in_the_middle() {
+        let white = DynamicImage::ImageRgb8(RgbImage::from_pixel(200, 300, Rgb([255; 3])));
+        for mode in [Posters::Blocks, Posters::Ascii] {
+            for (width, height) in [(60, 12), (20, 30)] {
+                let mut picture = Picture::new(white.clone());
+                let picker = Picker::halfblocks();
+                let backend = ratatui::backend::TestBackend::new(width, height);
+                let mut terminal = ratatui::Terminal::new(backend).unwrap();
+                terminal
+                    .draw(|frame| {
+                        let area = frame.area();
+                        draw(&mut picture, &picker, mode, true, frame, area);
+                    })
+                    .unwrap();
+                let (left, right, top, bottom) = margins(terminal.backend().buffer());
+                assert!(left.abs_diff(right) <= 1, "{mode:?} {left} {right}");
+                assert!(top.abs_diff(bottom) <= 1, "{mode:?} {top} {bottom}");
+            }
+        }
     }
 
     #[tokio::test]

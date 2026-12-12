@@ -21,7 +21,7 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
     let top = (body.height * 2 / 5).clamp(6, 14);
     let [info, episodes] =
         Layout::vertical([Constraint::Length(top), Constraint::Min(0)]).areas(body);
-    let cover_width = if info.width < 60 {
+    let cover_width = if info.width < 60 || !app.covers.enabled() {
         0
     } else {
         info.height * 4 / 3
@@ -47,11 +47,12 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
         sources.push(Span::styled(format!(" {} ", anime.provider), style));
     }
     if show.favorite {
-        sources.push(Span::styled("  ♥", app.theme.heading()));
+        let favorite = format!("  {}", app.theme.symbols.favorite);
+        sources.push(Span::styled(favorite, app.theme.heading()));
     }
     let player = &app.config.player;
     let choices = format!(
-        "Subs {} · Audio {} · {} · {}",
+        "Subs {} {dot} Audio {} {dot} {} {dot} {}",
         match player.subtitles {
             SubtitleLanguage::English => "EN",
             SubtitleLanguage::Vietnamese => "VI",
@@ -69,6 +70,7 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
             PlayerMode::Window => "Window",
             PlayerMode::Terminal => "Terminal",
         },
+        dot = app.theme.symbols.dot,
     );
     let mut lines = super::search::describe(app, &title);
     // The source tabs replace the plain list of sources.
@@ -106,7 +108,7 @@ fn draw_episodes(app: &mut App, frame: &mut Frame, area: Rect) {
             .as_deref()
             .filter(|title| !title.is_empty() && !title.ends_with(&episode.number.to_string()))
         {
-            heading.push(Span::raw(format!(" · {title}")));
+            heading.push(Span::raw(format!(" {} {title}", app.theme.symbols.dot)));
         }
         heading.push(Span::styled(
             format!("  of {}", list.len()),
@@ -122,6 +124,7 @@ fn draw_episodes(app: &mut App, frame: &mut Frame, area: Rect) {
     heading.push(Span::raw(" "));
     let block = Block::new()
         .borders(Borders::TOP)
+        .border_set(app.theme.symbols.border)
         .border_style(app.theme.dim())
         .title(Line::from(heading));
     let inner = block.inner(area);
@@ -167,9 +170,9 @@ fn draw_episodes(app: &mut App, frame: &mut Frame, area: Rect) {
         });
         let watched = show.watched.contains(&episode.number);
         let marker = if resume {
-            "▶"
+            app.theme.symbols.play
         } else if watched {
-            "✓"
+            app.theme.symbols.done
         } else {
             " "
         };

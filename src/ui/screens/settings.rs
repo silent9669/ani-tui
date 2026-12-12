@@ -2,13 +2,13 @@
 
 use super::super::app::{App, Screen};
 use super::super::input::Action;
-use crate::config::{Audio, PlayerMode, Quality, SubtitleLanguage};
+use crate::config::{Audio, PlayerMode, Posters, Quality, SubtitleLanguage, SymbolSet};
 use ratatui::{layout::Rect, text::Line, Frame};
 use std::path::Path;
 
 const IINA: &str = "/Applications/IINA.app/Contents/MacOS/iina-cli";
 /// Rows before the list of sources.
-const PLAYER_ROWS: usize = 8;
+const PLAYER_ROWS: usize = 9;
 
 fn on_off(value: bool) -> String {
     if value { "On" } else { "Off" }.to_string()
@@ -61,7 +61,20 @@ fn rows(app: &App) -> Vec<(&'static str, String)> {
         ),
         ("Autoplay next", on_off(player.autoplay_next)),
         ("Skip intro", on_off(player.skip_intro)),
-        ("Cover images", on_off(app.config.ui.images)),
+        (
+            "Posters",
+            match app.config.ui.posters() {
+                Posters::Auto => "Automatic",
+                Posters::Kitty => "Kitty",
+                Posters::Sixel => "Sixel",
+                Posters::Iterm2 => "iTerm2",
+                Posters::Blocks => "Half blocks",
+                Posters::Ascii => "ASCII art",
+                Posters::Off => "Off",
+            }
+            .to_string(),
+        ),
+        ("Terminal setup", "Run".to_string()),
     ];
     rows.extend(
         sources
@@ -90,6 +103,9 @@ impl App {
         match action {
             Action::Up => self.settings_row = self.settings_row.saturating_sub(1),
             Action::Down => self.settings_row = (self.settings_row + 1).min(count - 1),
+            Action::Select if self.settings_row == PLAYER_ROWS - 1 => {
+                self.setup_requested = true;
+            }
             Action::Select | Action::Left => {
                 self.change_setting(action == Action::Select);
                 self.apply_settings();
@@ -138,7 +154,17 @@ impl App {
             }
             5 => player.autoplay_next = !player.autoplay_next,
             6 => player.skip_intro = !player.skip_intro,
-            7 => self.config.ui.images = !self.config.ui.images,
+            7 => {
+                let mut order = vec![Posters::Auto, Posters::Blocks, Posters::Ascii, Posters::Off];
+                if self.config.ui.symbols == SymbolSet::Ascii {
+                    order.retain(|posters| *posters != Posters::Blocks);
+                }
+                let current = self.config.ui.posters();
+                let at = order.iter().position(|p| *p == current).unwrap_or(0);
+                let by = if forward { 1 } else { order.len() - 1 };
+                self.config.ui.posters = Some(order[(at + by) % order.len()]);
+            }
+            8 => {}
             row => {
                 if let Some((_, enabled)) = self
                     .config

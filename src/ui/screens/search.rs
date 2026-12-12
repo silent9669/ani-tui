@@ -25,7 +25,7 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
         filter("VI", Filter::Only(Language::Vietnamese)),
         Span::raw("  / "),
         Span::raw(app.search.query.clone()),
-        Span::styled("▏", app.theme.heading()),
+        Span::styled(app.theme.symbols.caret, app.theme.heading()),
     ];
     if app.search.waiting > 0 {
         let total = app.registry.list_providers().len();
@@ -62,8 +62,11 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
     super::list(app, frame, list_area, rows, app.search.selected);
 
     if let (Some(area), Some(title)) = (preview, visible.get(app.search.selected)) {
-        let [image, text] =
-            Layout::vertical([Constraint::Percentage(55), Constraint::Min(0)]).areas(area);
+        let [image, text] = if app.covers.enabled() {
+            Layout::vertical([Constraint::Percentage(55), Constraint::Min(0)]).areas(area)
+        } else {
+            [Rect::default(), area]
+        };
         app.covers.render(frame, image, title.cover_url());
         frame.render_widget(
             Paragraph::new(describe(app, title)).wrap(Wrap { trim: true }),
@@ -77,7 +80,11 @@ pub(super) fn describe<'a>(app: &App, title: &Title) -> Vec<Line<'a>> {
     let info = app.info.get(&title.name).and_then(Option::as_ref);
     let mut facts = Vec::new();
     if let Some(score) = info.and_then(|info| info.rating) {
-        facts.push(format!("★ {:.1}", score as f64 / 10.0));
+        facts.push(format!(
+            "{} {:.1}",
+            app.theme.symbols.star,
+            score as f64 / 10.0
+        ));
     }
     let episodes = title
         .sources
@@ -98,9 +105,12 @@ pub(super) fn describe<'a>(app: &App, title: &Title) -> Vec<Line<'a>> {
 
     let mut lines = vec![Line::styled(title.name.clone(), app.theme.heading())];
     if !facts.is_empty() {
-        lines.push(Line::raw(facts.join(" · ")));
+        lines.push(Line::raw(
+            facts.join(&format!(" {} ", app.theme.symbols.dot)),
+        ));
     }
-    lines.push(Line::styled(sources.join(" · "), app.theme.dim()));
+    let separator = format!(" {} ", app.theme.symbols.dot);
+    lines.push(Line::styled(sources.join(&separator), app.theme.dim()));
     let synopsis = info
         .and_then(|info| info.description.as_deref())
         .or_else(|| title.sources.iter().find_map(|a| a.synopsis.as_deref()));

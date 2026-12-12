@@ -38,6 +38,7 @@ pub enum Action {
     Watched,
     Next,
     Reload,
+    No,
 }
 
 /// Keys, how the help names them, what they do, and the action.
@@ -131,12 +132,20 @@ const SETTINGS: &[Binding] = &[
     (&[Left, Char('h')], "←", "Change back", Action::Left),
 ];
 
+const SETUP: &[Binding] = &[
+    (&[Char('y'), Enter], "y", "Yes", Action::Select),
+    (&[Char('n')], "n", "No", Action::No),
+    (&[Esc], "Esc", "Skip", Action::Back),
+    (&[Char('q')], "q", "Quit", Action::Quit),
+];
+
 pub fn bindings(screen: Screen) -> impl Iterator<Item = &'static Binding> {
     let (own, shared) = match screen {
         Screen::Home => (HOME, EVERYWHERE),
         Screen::Search => (SEARCH, &[][..]),
         Screen::Show => (SHOW, EVERYWHERE),
         Screen::Settings => (SETTINGS, EVERYWHERE),
+        Screen::Setup => (SETUP, &[][..]),
     };
     own.iter().chain(shared)
 }
@@ -164,6 +173,12 @@ impl App {
                 Char('n') if self.screen == Screen::Search => self.on_search(Action::Down).await,
                 Char('p') if self.screen == Screen::Search => self.on_search(Action::Up).await,
                 _ => {}
+            }
+            return;
+        }
+        if self.screen == Screen::Setup {
+            if let Some(action) = action(Screen::Setup, key.code) {
+                self.on_setup(action);
             }
             return;
         }
@@ -213,7 +228,7 @@ impl App {
                 Screen::Home => self.on_home(action).await,
                 Screen::Show => self.on_show(action).await,
                 Screen::Settings => self.on_settings(action).await,
-                Screen::Search => {}
+                Screen::Search | Screen::Setup => {}
             },
         }
     }

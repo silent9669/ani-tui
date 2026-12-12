@@ -39,7 +39,7 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
             .map(|entry| {
                 let progress = (entry.position_seconds * 100)
                     .checked_div(entry.total_seconds)
-                    .map(|percent| format!(" · {}%", percent.min(100)))
+                    .map(|percent| format!(" {} {}%", app.theme.symbols.dot, percent.min(100)))
                     .unwrap_or_default();
                 (
                     Line::raw(entry.title.clone()),
@@ -75,7 +75,10 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
             (
                 entry.title.clone(),
                 entry.cover_url.clone(),
-                format!("Episode {}{at} · {}", entry.episode_number, entry.provider),
+                format!(
+                    "Episode {}{at} {} {}",
+                    entry.episode_number, app.theme.symbols.dot, entry.provider
+                ),
             )
         }
         HomeTab::Favorites => {
@@ -89,7 +92,11 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
             )
         }
     };
-    let [image, text] = Layout::vertical([Constraint::Min(0), Constraint::Length(4)]).areas(area);
+    let [image, text] = if app.covers.enabled() {
+        Layout::vertical([Constraint::Min(0), Constraint::Length(4)]).areas(area)
+    } else {
+        [Rect::default(), area]
+    };
     app.covers.render(frame, image, &cover);
     frame.render_widget(
         Paragraph::new(vec![

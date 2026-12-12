@@ -109,6 +109,8 @@ pub struct PlayerConfig {
     pub mode: PlayerMode,
     /// Player executable, e.g. "mpv" or "/Applications/IINA.app/Contents/MacOS/iina-cli".
     pub command: Option<String>,
+    /// mpv `--vo` for playing inside the terminal, chosen during setup.
+    pub terminal_video: Option<String>,
     pub quality: Quality,
     pub audio: Audio,
     pub subtitles: SubtitleLanguage,
@@ -121,6 +123,7 @@ impl Default for PlayerConfig {
         Self {
             mode: PlayerMode::default(),
             command: None,
+            terminal_video: None,
             quality: Quality::default(),
             audio: Audio::default(),
             subtitles: SubtitleLanguage::default(),
@@ -130,11 +133,47 @@ impl Default for PlayerConfig {
     }
 }
 
+/// How posters are drawn.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Posters {
+    /// Whatever the terminal reports, checked at each start.
+    #[default]
+    Auto,
+    Kitty,
+    Sixel,
+    Iterm2,
+    /// Coloured half blocks.
+    Blocks,
+    /// Text art.
+    Ascii,
+    /// Text only.
+    Off,
+}
+
+/// Which characters the interface draws with.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum SymbolSet {
+    #[default]
+    Unicode,
+    /// Icons from a Nerd Font.
+    Nerd,
+    Ascii,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct UiConfig {
+    /// Older files turn posters off with this; `posters` wins when present.
     pub images: bool,
     pub accent: String,
+    /// False until the terminal setup has been finished or skipped.
+    pub setup_done: bool,
+    pub posters: Option<Posters>,
+    pub symbols: SymbolSet,
+    /// Unset means guess from the environment.
+    pub truecolor: Option<bool>,
 }
 
 impl Default for UiConfig {
@@ -142,7 +181,21 @@ impl Default for UiConfig {
         Self {
             images: true,
             accent: "#e50914".into(),
+            setup_done: false,
+            posters: None,
+            symbols: SymbolSet::default(),
+            truecolor: None,
         }
+    }
+}
+
+impl UiConfig {
+    pub fn posters(&self) -> Posters {
+        self.posters.unwrap_or(if self.images {
+            Posters::Auto
+        } else {
+            Posters::Off
+        })
     }
 }
 
@@ -195,10 +248,27 @@ mod tests {
     }
 
     #[test]
+    fn the_old_images_switch_still_counts() {
+        let posters = |text: &str| toml::from_str::<Config>(text).unwrap().ui.posters();
+        assert_eq!(posters("[ui]\nimages = false\n"), Posters::Off);
+        assert_eq!(posters("[ui]\nimages = true\n"), Posters::Auto);
+        assert_eq!(
+            posters("[ui]\nimages = false\nposters = \"ascii\"\n"),
+            Posters::Ascii
+        );
+        assert!(!Config::default().ui.setup_done);
+    }
+
+    #[test]
     fn settings_survive_a_round_trip() {
         let mut config = Config::default();
         config.player.mode = PlayerMode::Terminal;
         config.player.audio = Audio::Vietnamese;
+        config.player.terminal_video = Some("tct".into());
+        config.ui.setup_done = true;
+        config.ui.posters = Some(Posters::Blocks);
+        config.ui.symbols = SymbolSet::Nerd;
+        config.ui.truecolor = Some(false);
         let text = toml::to_string_pretty(&config).unwrap();
         assert_eq!(toml::from_str::<Config>(&text).unwrap(), config);
     }
