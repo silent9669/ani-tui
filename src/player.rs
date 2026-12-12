@@ -212,6 +212,10 @@ impl Player {
         let mut cmd = Command::new(player_command);
 
         cmd.arg(video_url);
+        // A locally rewritten playlist (VSMov) still loads its segments over HTTPS.
+        if std::path::Path::new(video_url).is_file() {
+            cmd.arg("--demuxer-lavf-o=protocol_whitelist=[file,https,tls,tcp,crypto,data]");
+        }
 
         if let Some(start) = start_time {
             cmd.arg(format!("--start={}", start));
@@ -413,6 +417,21 @@ mod tests {
             .to_string();
 
         assert!(error.contains("mpv was not found"));
+    }
+
+    #[test]
+    fn build_command_allows_https_segments_only_for_local_playlists() {
+        let whitelisted = |url: &str| {
+            Player::build_command("mpv", url, &[], &HashMap::new(), None, None, None)
+                .get_args()
+                .any(|arg| arg.to_string_lossy().contains("protocol_whitelist"))
+        };
+
+        assert!(whitelisted(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/Cargo.toml"
+        )));
+        assert!(!whitelisted("https://cdn.example/master.m3u8"));
     }
 
     #[test]

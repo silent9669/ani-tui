@@ -59,14 +59,10 @@ base64 = "0.22"
 self_update = { version = "1.0.0-rc.6", features = ["archive-tar", "archive-zip", "compression-tar-gz"] }
 semver = "1.0"
 
-# Crypto for AllAnime decryption
-aes = "0.8"
-aes-gcm = "0.10"
-ctr = "0.9"
+# Request signing and decoding
 hmac = "0.12"
 md-5 = "0.10"
 mpvipc = "1.3"
-sha2 = "0.10"
 
 # Installer utilities
 indicatif = "0.17"

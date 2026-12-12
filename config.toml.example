@@ -22,23 +22,23 @@ image_preview = true
 theme = "dark"
 
 [sources]
+# Enable Miruro source (English subtitles)
+miruro = true
+
 # Enable AniZone source (English subtitles)
 anizone = true
 
-# Enable AniDB source (Japanese audio, no subtitles)
-anidb = true
+# Enable AnimeGG source (English subtitles)
+animegg = true
 
-# Enable AllAnime source (English subtitles)
-allanime = true
+# Enable MovieBox source (English subtitles)
+moviebox = true
 
 # Enable KKPhim source (Vietnamese subtitles/dub)
 kkphim = true
 
-# Enable OPhim source (Vietnamese subtitles/dub)
-ophim = true
-
-# Enable Niniyo source (Vietnamese subtitles/dub)
-niniyo = true
+# Enable VSMov source (Vietnamese subtitles)
+vsmov = true
 
 [cache]
 # Metadata cache TTL in days (AniList data)

@@ -321,7 +321,12 @@ impl AnimeProvider for MovieBoxProvider {
                     };
                     episodes.push(Episode {
                         id: serde_json::to_string(&reference)?,
-                        number: ordinal,
+                        // Editions can be partial, so a single season keeps its real numbers.
+                        number: if season_list.len() > 1 {
+                            ordinal
+                        } else {
+                            episode_number
+                        },
                         title: Some(if season_list.len() > 1 {
                             format!("Season {season_number}, Episode {episode_number}")
                         } else {

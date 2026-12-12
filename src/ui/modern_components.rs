@@ -61,7 +61,7 @@ impl SplashScreen {
 
         let version_style = Style::default().fg(Color::DarkGray);
         let version_text = Paragraph::new(format!(
-            "ani-tui v{} • 8 providers with auto-skip",
+            "ani-tui v{} • 6 providers with auto-skip",
             env!("CARGO_PKG_VERSION")
         ))
         .alignment(Alignment::Center)
