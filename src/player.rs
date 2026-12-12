@@ -9,6 +9,13 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+/// A moving box over a one-pixel grid, at 960x540. The grid is lost when the
+/// picture is drawn as text, so a sharp test video means a real graphics
+/// output; the movement tells a frozen picture from a live one.
+const TEST_PATTERN: &str = "color=c=black:s=960x540:d=8,\
+drawgrid=w=1:h=1:t=1:c=0x808080@0.5,\
+drawbox=x='mod(t*180,960)':y='270-40':w=80:h=80:c=0xffb020@1:t=fill";
+
 /// Everything needed to play one episode.
 pub struct PlayRequest {
     pub stream: StreamInfo,
@@ -138,12 +145,13 @@ impl Player {
             .collect()
     }
 
-    /// Plays three seconds of a generated clip inside the terminal.
+    /// Plays a test clip inside the terminal: a moving box over one-pixel
+    /// lines, which only a full-resolution output can show.
     pub fn test_video(command: Option<&str>, output: &str) -> Result<()> {
         let status = Command::new(Self::terminal_program(command)?)
             .arg(format!("--vo={output}"))
             .args(["--ao=null", "--force-window=no", "--msg-level=all=no"])
-            .arg("av://lavfi:testsrc=duration=3")
+            .arg(format!("av://lavfi:{TEST_PATTERN}"))
             .status()
             .context("Failed to start mpv")?;
         anyhow::ensure!(

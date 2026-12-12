@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.1.1] - 2026-12-12
+### Fixed
+- Video inside the terminal looked blocky on a terminal that draws Kitty graphics but answers the image query in a form the image library does not read. When the query reports no graphics, mpv's own answer now decides, and the setup and the player can no longer disagree about which protocol to use.
+- The setup's test video was colour bars, which look the same sharp or blocky. It is now a moving box over a one-pixel grid, so a sharp picture visibly means full resolution.
+- The terminal setup now explains each choice and starts on the one that suits the measured terminal, instead of listing every option in a fixed order.
+
+### Added
+- The setup asks about the Braille spinner on its own, because far fewer fonts have it than the other marks. Saying no keeps the rest of the interface and swaps only the spinner for `|/-\`, rather than dropping every symbol for plain text.
+
 ## [4.1.0] - 2026-12-12
 ### Added
 - Terminal setup on first start, or with `--setup` and from Settings: symbols, Nerd Font icons, color, poster style and in-terminal video.

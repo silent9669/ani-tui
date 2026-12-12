@@ -2,6 +2,7 @@
 
 use super::app::{App, Msg, Screen};
 use super::screens;
+use super::setup::Environment;
 use crate::config::{Config, LayoutStyle, PlayerMode, Posters, SymbolSet};
 use crate::db::{Database, WatchHistory};
 use crate::player::PlayerEvent;
@@ -69,6 +70,22 @@ impl AnimeProvider for Fake {
             headers: HashMap::new(),
             use_curl: false,
         })
+    }
+}
+
+/// What the terminal would have reported, for the setup to explain and
+/// recommend from. A normal 10x20 cell, unless a test wants otherwise.
+fn measured(protocol: ProtocolType) -> Environment {
+    Environment {
+        protocol: match protocol {
+            ProtocolType::Kitty => Some(Posters::Kitty),
+            ProtocolType::Sixel => Some(Posters::Sixel),
+            ProtocolType::Iterm2 => Some(Posters::Iterm2),
+            ProtocolType::Halfblocks => None,
+        },
+        cell: Some((10, 20)),
+        truecolor: true,
+        unicode: true,
     }
 }
 
@@ -298,11 +315,16 @@ async fn setup_saves_what_the_user_saw() {
     let dir = scratch();
     let mut app = app_at(&dir).await;
     let outputs = vec!["kitty".to_string(), "tct".to_string()];
-    app.start_setup(ProtocolType::Kitty, Some(outputs));
+    app.start_setup(
+        ProtocolType::Kitty,
+        Some(outputs),
+        measured(ProtocolType::Kitty),
+    );
     assert!(screen_text(&mut app, 80, 24).contains("Are all of these clear?"));
 
     press(&mut app, KeyCode::Char('y')).await; // symbols
     press(&mut app, KeyCode::Char('n')).await; // no Nerd Font
+    press(&mut app, KeyCode::Char('y')).await; // Braille spinner
     press(&mut app, KeyCode::Char('y')).await; // colour
 
     // Kitty draws with a placeholder character; no other choice may keep it.
@@ -324,8 +346,12 @@ async fn setup_saves_what_the_user_saw() {
     app.video_tested(Err("no such output".into()));
     assert!(screen_text(&mut app, 80, 24).contains("no such output"));
     let outputs = vec!["kitty".to_string(), "tct".to_string()];
-    app.start_setup(ProtocolType::Kitty, Some(outputs));
-    for answer in ['y', 'n', 'y', 'y', 'y'] {
+    app.start_setup(
+        ProtocolType::Kitty,
+        Some(outputs),
+        measured(ProtocolType::Kitty),
+    );
+    for answer in ['y', 'n', 'y', 'y', 'y', 'y'] {
         press(&mut app, KeyCode::Char(answer)).await;
     }
 
@@ -356,13 +382,20 @@ async fn a_plain_terminal_gets_ascii_only() {
     let dir = scratch();
     let mut app = app_at(&dir).await;
     open_frieren(&mut app).await;
-    app.start_setup(ProtocolType::Halfblocks, None);
+    app.start_setup(
+        ProtocolType::Halfblocks,
+        None,
+        measured(ProtocolType::Halfblocks),
+    );
     press(&mut app, KeyCode::Char('n')).await; // symbols
-    press(&mut app, KeyCode::Char('n')).await; // colour
+    press(&mut app, KeyCode::Char('n')).await; // colour, no spinner question
                                                // Text art is offered, not assumed; half blocks cannot be drawn here.
-    assert!(screen_text(&mut app, 80, 24).contains("Posters: No image"));
-    press(&mut app, KeyCode::Right).await;
+                                               // No Unicode, so no half blocks: text art is the recommendation, and it
+                                               // is still the user's to accept.
     assert!(screen_text(&mut app, 80, 24).contains("Posters: ASCII art"));
+    press(&mut app, KeyCode::Right).await;
+    assert!(!screen_text(&mut app, 80, 24).contains("Posters: ASCII art"));
+    press(&mut app, KeyCode::Left).await;
     press(&mut app, KeyCode::Enter).await;
     assert!(screen_text(&mut app, 80, 24).is_ascii());
     press(&mut app, KeyCode::Enter).await; // layout
@@ -388,7 +421,11 @@ async fn a_plain_terminal_gets_ascii_only() {
 async fn setup_can_be_skipped_and_asked_for_again() {
     let dir = scratch();
     let mut app = app_at(&dir).await;
-    app.start_setup(ProtocolType::Halfblocks, None);
+    app.start_setup(
+        ProtocolType::Halfblocks,
+        None,
+        measured(ProtocolType::Halfblocks),
+    );
     press(&mut app, KeyCode::Esc).await;
     assert_eq!(app.screen, Screen::Search);
     assert!(app.config.ui.setup_done);
@@ -407,12 +444,13 @@ async fn text_art_is_never_picked_unasked() {
     for detected in [ProtocolType::Halfblocks, ProtocolType::Sixel] {
         let dir = scratch();
         let mut app = app_at(&dir).await;
-        app.start_setup(detected, None);
+        app.start_setup(detected, None, measured(detected));
         press(&mut app, KeyCode::Char('y')).await; // symbols
                                                    // A stray Enter does not claim to see icons.
         press(&mut app, KeyCode::Enter).await;
         assert!(screen_text(&mut app, 80, 24).contains("Are these four icons?"));
         press(&mut app, KeyCode::Char('n')).await;
+        press(&mut app, KeyCode::Char('y')).await; // Braille spinner
         press(&mut app, KeyCode::Char('y')).await; // colour
 
         // Accept what the pickers start on, then close the mpv notice.
@@ -431,8 +469,8 @@ async fn covers_turned_off_before_the_setup_stay_off() {
     let dir = scratch();
     let mut app = app_at(&dir).await;
     app.config.ui.images = false;
-    app.start_setup(ProtocolType::Kitty, None);
-    for answer in ['y', 'n', 'y'] {
+    app.start_setup(ProtocolType::Kitty, None, measured(ProtocolType::Kitty));
+    for answer in ['y', 'n', 'y', 'y'] {
         press(&mut app, KeyCode::Char(answer)).await;
     }
     assert!(screen_text(&mut app, 80, 24).contains("Posters: No image"));
@@ -480,8 +518,12 @@ async fn every_screen_draws_at_any_size() {
     press(&mut app, KeyCode::Char('?')).await;
     assert!(screen_text(&mut app, 100, 40).contains("Jump to episode"));
     press(&mut app, KeyCode::Esc).await;
-    app.start_setup(ProtocolType::Kitty, Some(vec!["tct".to_string()]));
-    for answer in ['y', 'y', 'y', 'y', 'y', 'y'] {
+    app.start_setup(
+        ProtocolType::Kitty,
+        Some(vec!["tct".to_string()]),
+        measured(ProtocolType::Kitty),
+    );
+    for answer in ['y', 'y', 'y', 'y', 'y', 'y', 'y'] {
         for (width, height) in [(1, 1), (20, 6), (80, 24), (200, 60)] {
             screen_text(&mut app, width, height);
         }

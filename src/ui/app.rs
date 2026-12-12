@@ -238,7 +238,7 @@ impl App {
             ticks: 0,
         };
         let (posters, color) = (app.config.ui.posters(), app.theme.truecolor);
-        app.covers.set_mode(posters, color, false);
+        app.covers.set_mode(posters, color, false, None);
         app.load_library().await;
         // With nothing to resume, searching is the only thing to do.
         if app.history.is_empty() && app.favorites.is_empty() {
@@ -271,7 +271,9 @@ impl App {
         }
         if !self.setup_requested {
             let (posters, color) = (self.config.ui.posters(), self.theme.truecolor);
-            self.covers.set_mode(posters, color, true);
+            let outputs = Player::terminal_outputs(self.config.player.command.as_deref());
+            self.covers
+                .set_mode(posters, color, true, outputs.as_deref());
         }
         self.check_for_update();
         let result = self.event_loop(&mut terminal).await;
@@ -284,13 +286,16 @@ impl App {
             self.drain().await;
             self.tick();
             if std::mem::take(&mut self.setup_requested) {
-                let detected = self.covers.detect();
                 let outputs = Player::terminal_outputs(self.config.player.command.as_deref());
-                self.start_setup(detected, outputs);
+                let detected = self.covers.detect(outputs.as_deref());
+                let environment = self.covers.environment(detected);
+                self.start_setup(detected, outputs, environment);
             }
             if std::mem::take(&mut self.ask_terminal) {
                 let (posters, color) = (self.config.ui.posters(), self.theme.truecolor);
-                self.covers.set_mode(posters, color, true);
+                let outputs = Player::terminal_outputs(self.config.player.command.as_deref());
+                self.covers
+                    .set_mode(posters, color, true, outputs.as_deref());
             }
             if std::mem::take(&mut self.clear_screen) {
                 self.wipe(terminal)?;
@@ -346,10 +351,15 @@ impl App {
             return Ok(());
         };
         let tx = self.tx.clone();
-        let output = match self.config.player.terminal_video.as_deref() {
-            Some(output) => format!("{output},tct"),
-            None => self.covers.video_output().to_string(),
-        };
+        // mpv never falls back from a video output that starts but draws
+        // badly, so the only output used is one the setup played and asked
+        // about. Guessing here showed some terminals a frozen or blocky video.
+        let output = self
+            .config
+            .player
+            .terminal_video
+            .clone()
+            .unwrap_or_else(|| self.covers.video_output().to_string());
         let result = self.hand_over(terminal, || {
             Player::play_in_terminal(&request, &output, move |event| {
                 let _ = tx.send(Msg::Player { job, event });
@@ -1063,7 +1073,7 @@ impl App {
         let (posters, color) = (self.config.ui.posters(), self.theme.truecolor);
         // Old graphics would stay behind after a change of poster style.
         self.clear_screen |= posters != self.covers.mode();
-        self.covers.set_mode(posters, color, false);
+        self.covers.set_mode(posters, color, false, None);
         // The event loop asks the terminal; tests have none to ask.
         self.ask_terminal = true;
         // Results depend on which sources are on.

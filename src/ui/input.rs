@@ -39,6 +39,8 @@ pub enum Action {
     Next,
     Reload,
     No,
+    /// Show the choices the setup would otherwise hide.
+    Other,
     Confirm,
     Layout,
 }
@@ -141,6 +143,7 @@ const SETUP: &[Binding] = &[
     (&[Char('y')], "y", "Yes", Action::Select),
     (&[Enter], "Enter", "Choose", Action::Confirm),
     (&[Char('n')], "n", "No", Action::No),
+    (&[Char('a')], "a", "All choices", Action::Other),
     (&[Right, Down, Char('l')], "→", "Next choice", Action::Right),
     (&[Left, Up, Char('h')], "←", "Previous choice", Action::Left),
     (&[Esc], "Esc", "Skip", Action::Back),

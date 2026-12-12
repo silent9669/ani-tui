@@ -76,6 +76,20 @@ impl Symbols {
             SymbolSet::Ascii => ASCII,
         }
     }
+
+    /// The same set with a plain spinner, for fonts without Braille.
+    ///
+    /// The Braille patterns are the least supported part of the Unicode set:
+    /// far fewer fonts have them than the arrows, stars and boxes, and the
+    /// spinner is on screen constantly while a list loads. Replacing only the
+    /// spinner keeps the rest of the interface, instead of dropping every
+    /// character for ASCII because of one.
+    pub fn with_plain_spinner(self) -> Self {
+        Self {
+            spinner: ASCII.spinner,
+            ..self
+        }
+    }
 }
 
 impl Theme {
@@ -89,10 +103,14 @@ impl Theme {
         let accent = parse_hex(&ui.accent)
             .filter(|_| truecolor)
             .unwrap_or(Color::Red);
+        let mut symbols = Symbols::of(ui.symbols);
+        if ui.plain_spinner {
+            symbols = symbols.with_plain_spinner();
+        }
         Self {
             accent,
             truecolor,
-            symbols: Symbols::of(ui.symbols),
+            symbols,
         }
     }
 
@@ -119,4 +137,46 @@ fn parse_hex(hex: &str) -> Option<Color> {
     }
     let channel = |at: usize| u8::from_str_radix(&digits[at..at + 2], 16).ok();
     Some(Color::Rgb(channel(0)?, channel(2)?, channel(4)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_font_without_braille_keeps_every_other_character() {
+        let plain = Symbols::of(SymbolSet::Unicode).with_plain_spinner();
+        // Only the spinner changes; the spinner's own frames lose Braille.
+        for frame in plain.spinner {
+            assert!(frame.is_ascii(), "{frame:?} is still Braille");
+        }
+        assert_eq!(plain.play, UNICODE.play);
+        assert_eq!(plain.done, UNICODE.done);
+        assert_eq!(plain.favorite, UNICODE.favorite);
+        assert_eq!(plain.star, UNICODE.star);
+        assert!(!plain.ascii, "the rest of the interface is not plain text");
+    }
+
+    #[test]
+    fn nerd_icons_also_take_the_plain_spinner() {
+        let plain = Symbols::of(SymbolSet::Nerd).with_plain_spinner();
+        assert!(plain.spinner.iter().all(|frame| frame.is_ascii()));
+        assert_eq!(plain.play, NERD.play);
+    }
+
+    #[test]
+    fn the_setting_reaches_the_theme() {
+        let without_braille = UiConfig {
+            plain_spinner: true,
+            ..UiConfig::default()
+        };
+        assert!(Theme::new(&without_braille)
+            .symbols
+            .spinner
+            .iter()
+            .all(|frame| frame.is_ascii()));
+
+        let with_braille = UiConfig::default();
+        assert_eq!(Theme::new(&with_braille).symbols.spinner, UNICODE.spinner);
+    }
 }
