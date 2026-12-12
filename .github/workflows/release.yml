@@ -213,6 +213,7 @@ jobs:
         mkdir -p $(brew --repository)/Library/Taps/silent9669
         ln -s $(pwd)/homebrew-tap $(brew --repository)/Library/Taps/silent9669/homebrew-tap
         brew tap silent9669/tap
+        brew trust silent9669/tap
 
     - name: Test formula installation
       run: |

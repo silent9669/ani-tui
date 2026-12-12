@@ -25,6 +25,7 @@ A Netflix-inspired TUI (Terminal User Interface) for streaming anime.
 
 ```bash
 brew tap silent9669/tap
+brew trust silent9669/tap
 brew install ani-tui
 ```
 
