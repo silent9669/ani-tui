@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Linux Installation Script for ani-tui
-# Usage: curl -fsSL https://raw.githubusercontent.com/silent9669/ani-tui/main/packaging/linux/install.sh | bash
+# Usage: curl -fsSL https://raw.githubusercontent.com/silent9669/ani-tui/master/packaging/linux/install.sh | bash
 
 set -euo pipefail
 

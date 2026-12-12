@@ -154,7 +154,7 @@ jobs:
           ### macOS
           ```bash
           # Using install script
-          curl -fsSL https://raw.githubusercontent.com/silent9669/ani-tui/main/packaging/macos/install.sh | bash
+          curl -fsSL https://raw.githubusercontent.com/silent9669/ani-tui/master/packaging/macos/install.sh | bash
           
           # Or using Homebrew
           brew tap silent9669/tap
@@ -169,11 +169,11 @@ jobs:
           
           ### Linux
           ```bash
-          curl -fsSL https://raw.githubusercontent.com/silent9669/ani-tui/main/packaging/linux/install.sh | bash
+          curl -fsSL https://raw.githubusercontent.com/silent9669/ani-tui/master/packaging/linux/install.sh | bash
           ```
           
           ## What's New
-          See [CHANGELOG.md](https://github.com/silent9669/ani-tui/blob/main/CHANGELOG.md) for details.
+          See [CHANGELOG.md](https://github.com/silent9669/ani-tui/blob/master/docs/CHANGELOG.md) for details.
         draft: false
         prerelease: false
       env:

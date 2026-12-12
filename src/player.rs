@@ -19,6 +19,10 @@ impl Player {
         start_time: Option<u64>,
         skip_times: &[crate::skip_times::SkipTime],
     ) -> Result<()> {
+        anyhow::ensure!(
+            Self::is_safe_media(video_url),
+            "Refusing to play an unsupported stream address"
+        );
         let player_command = Self::resolve_player_command()?;
 
         // Log to file for "Report" feature
@@ -200,6 +204,20 @@ impl Player {
         }
     }
 
+    /// Stream and subtitle addresses come from scraped pages: allow web URLs and
+    /// the playlists this app writes itself, nothing that mpv would read locally.
+    fn is_safe_media(address: &str) -> bool {
+        if address.starts_with("https://") || address.starts_with("http://") {
+            return true;
+        }
+        let path = std::path::Path::new(address);
+        directories::ProjectDirs::from("", "", "ani-tui")
+            .is_some_and(|dirs| path.starts_with(dirs.cache_dir()))
+            && !path
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+    }
+
     fn build_command(
         player_command: &str,
         video_url: &str,
@@ -225,7 +243,6 @@ impl Player {
             cmd.arg(format!("--input-ipc-server={}", ipc_path));
         }
 
-        let mut header_fields = Vec::new();
         for (key, value) in headers {
             match key.to_lowercase().as_str() {
                 "referer" => {
@@ -234,18 +251,15 @@ impl Player {
                 "user-agent" => {
                     cmd.arg(format!("--user-agent={}", value));
                 }
+                // Appended one at a time so a comma cannot split into a second header.
                 _ => {
-                    header_fields.push(format!("{}: {}", key, value));
+                    cmd.arg(format!("--http-header-fields-append={}: {}", key, value));
                 }
             }
         }
 
-        if !header_fields.is_empty() {
-            cmd.arg(format!("--http-header-fields={}", header_fields.join(",")));
-        }
-
         for subtitle in subtitles {
-            if !subtitle.url.trim().is_empty() {
+            if Self::is_safe_media(&subtitle.url) {
                 cmd.arg(format!("--sub-file={}", subtitle.url));
             }
         }
@@ -432,6 +446,20 @@ mod tests {
             "/Cargo.toml"
         )));
         assert!(!whitelisted("https://cdn.example/master.m3u8"));
+    }
+
+    #[test]
+    fn rejects_local_and_protocol_addresses_from_providers() {
+        assert!(Player::is_safe_media("https://cdn.example/sub.vtt"));
+        for address in [
+            "",
+            "/etc/passwd",
+            "file:///etc/passwd",
+            "--script=x.lua",
+            "edl://x",
+        ] {
+            assert!(!Player::is_safe_media(address), "{address}");
+        }
     }
 
     #[test]
