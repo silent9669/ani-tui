@@ -119,6 +119,52 @@ impl Player {
         Ok(())
     }
 
+    /// The mpv video outputs that draw inside a terminal, or `None` without mpv.
+    pub fn terminal_outputs(command: Option<&str>) -> Option<Vec<String>> {
+        let program = Self::terminal_program(command).ok()?;
+        let help = Command::new(program).arg("--vo=help").output().ok()?;
+        Some(Self::parse_outputs(&String::from_utf8_lossy(&help.stdout)))
+    }
+
+    /// Best first. `tct` is plain coloured text, so every mpv has it.
+    fn parse_outputs(help: &str) -> Vec<String> {
+        ["kitty", "sixel", "tct"]
+            .into_iter()
+            .filter(|wanted| {
+                help.lines()
+                    .any(|line| line.split_whitespace().next() == Some(wanted))
+            })
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Plays three seconds of a generated clip inside the terminal.
+    pub fn test_video(command: Option<&str>, output: &str) -> Result<()> {
+        let status = Command::new(Self::terminal_program(command)?)
+            .arg(format!("--vo={output}"))
+            .args(["--ao=null", "--force-window=no", "--msg-level=all=no"])
+            .arg("av://lavfi:testsrc=duration=3")
+            .status()
+            .context("Failed to start mpv")?;
+        anyhow::ensure!(
+            status.success() || status.code() == Some(4),
+            "mpv could not play the test video ({status})"
+        );
+        Ok(())
+    }
+
+    /// The mpv to use inside a terminal; IINA cannot draw there.
+    fn terminal_program(command: Option<&str>) -> Result<String> {
+        let env_player = std::env::var("ANI_TUI_PLAYER").ok();
+        let wanted = env_player
+            .as_deref()
+            .or(command)
+            .filter(|command| !Self::is_iina(command));
+        let mut candidates = Self::default_player_candidates();
+        candidates.retain(|candidate| !Self::is_iina(candidate));
+        Self::resolve_player_command_from_candidates(wanted, candidates, Self::command_exists)
+    }
+
     /// Reports playback until the player exits. Always ends with `Closed`, even
     /// when the control socket never connects.
     fn follow(
@@ -537,6 +583,12 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_video_outputs_are_read_from_mpv() {
+        let help = "Available video outputs:\n  gpu   Shader\n  tct   true-color terminals\n  kitty Kitty protocol\n";
+        assert_eq!(Player::parse_outputs(help), ["kitty", "tct"]);
+    }
 
     #[test]
     fn resolve_player_prefers_env_override() {

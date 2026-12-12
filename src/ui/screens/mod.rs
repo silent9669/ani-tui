@@ -3,10 +3,12 @@
 mod home;
 mod search;
 mod settings;
+mod setup;
 mod show;
 
 use super::app::{App, Overlay, Screen};
 use super::input;
+use crate::config::LayoutStyle;
 use crate::player::Player;
 use ratatui::{
     layout::{Constraint, Layout, Rect},
@@ -14,8 +16,6 @@ use ratatui::{
     widgets::{Block, Clear, Paragraph, Row, Table},
     Frame,
 };
-
-const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
 pub fn draw(app: &mut App, frame: &mut Frame) {
     let [header, body, status] = Layout::vertical([
@@ -30,6 +30,7 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
         Screen::Search => search::draw(app, frame, header, body),
         Screen::Show => show::draw(app, frame, header, body),
         Screen::Settings => settings::draw(app, frame, header, body),
+        Screen::Setup => setup::draw(app, frame, header.union(body)),
     }
     draw_status(app, frame, status);
     match app.overlay {
@@ -39,31 +40,32 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     }
 }
 
-/// The app name, the screen's own content and how to see the keys.
+/// The screen's own content and the key that lists the others.
 fn draw_header(app: &App, frame: &mut Frame, area: Rect, content: Line) {
     let hint = if app.screen == Screen::Search {
-        "F1 keys"
+        "F1"
     } else {
-        "? keys"
+        "?"
     };
-    let [name, middle, keys] = Layout::horizontal([
-        Constraint::Length(9),
-        Constraint::Min(0),
-        Constraint::Length(hint.len() as u16),
-    ])
-    .areas(Rect { height: 1, ..area });
-    frame.render_widget(Line::styled("ani-tui", app.theme.heading()), name);
+    let [middle, keys] =
+        Layout::horizontal([Constraint::Min(0), Constraint::Length(hint.len() as u16)])
+            .areas(Rect { height: 1, ..area });
     frame.render_widget(content, middle);
     frame.render_widget(Line::styled(hint, app.theme.dim()), keys);
 }
 
-pub(super) fn spinner(app: &App) -> char {
-    SPINNER[app.ticks % SPINNER.len()]
+pub(super) fn spinner(app: &App) -> &'static str {
+    let frames = app.theme.symbols.spinner;
+    frames[app.ticks % frames.len()]
 }
 
 fn draw_status(app: &App, frame: &mut Frame, area: Rect) {
     let playing = app.playing.as_ref().map(|playing| {
-        let what = format!("{} · {}", playing.anime.title, playing.episode.number);
+        let symbols = app.theme.symbols;
+        let what = format!(
+            "{} {} {}",
+            playing.anime.title, symbols.dot, playing.episode.number
+        );
         if playing.started {
             let time = if playing.duration > 0 {
                 format!(
@@ -74,7 +76,10 @@ fn draw_status(app: &App, frame: &mut Frame, area: Rect) {
             } else {
                 String::new()
             };
-            format!("▶ {what}{time}  ({})", playing.anime.provider)
+            format!(
+                "{} {what}{time}  ({})",
+                symbols.play, playing.anime.provider
+            )
         } else {
             format!("{} {what}  ({})", spinner(app), playing.anime.provider)
         }
@@ -97,18 +102,32 @@ pub(super) fn clock(seconds: u64) -> String {
     }
 }
 
-/// Splits off a preview column when the terminal is wide enough for one.
-pub(super) fn with_preview(area: Rect) -> (Rect, Option<Rect>) {
-    if area.width < 70 {
+/// The list, and a preview column if the layout has one and there is room.
+pub(super) fn with_preview(app: &App, area: Rect) -> (Rect, Option<Rect>) {
+    let layout = app.config.ui.layout;
+    if area.width < 70 || layout == LayoutStyle::Compact {
         return (area, None);
     }
-    let [list, _, preview] = Layout::horizontal([
-        Constraint::Fill(3),
+    let (left, right) = match layout {
+        LayoutStyle::Poster => (1, 1),
+        _ => (3, 2),
+    };
+    let [left, _, right] = Layout::horizontal([
+        Constraint::Fill(left),
         Constraint::Length(2),
-        Constraint::Fill(2),
+        Constraint::Fill(right),
     ])
     .areas(area);
-    (list, Some(preview))
+    match layout {
+        LayoutStyle::Poster => (right, Some(left)),
+        _ => (left, Some(right)),
+    }
+}
+
+/// Rows for a poster `width` cells wide: two by three, with cells twice as tall
+/// as they are wide.
+pub(super) fn poster_height(width: u16) -> u16 {
+    width.saturating_mul(3) / 4
 }
 
 /// A list with a highlighted row that scrolls to stay visible.
@@ -119,14 +138,27 @@ pub(super) fn list(
     rows: Vec<(Line<'_>, String)>,
     selected: usize,
 ) {
+    grouped_list(app, frame, area, rows, selected, None);
+}
+
+/// A list with a blank line after row `gap`.
+pub(super) fn grouped_list(
+    app: &App,
+    frame: &mut Frame,
+    area: Rect,
+    rows: Vec<(Line<'_>, String)>,
+    selected: usize,
+    gap: Option<usize>,
+) {
     let width = rows
         .iter()
         .map(|(_, side)| Line::raw(side.as_str()).width())
         .max()
         .unwrap_or(0) as u16;
     let table = Table::new(
-        rows.into_iter().map(|(main, side)| {
+        rows.into_iter().enumerate().map(|(index, (main, side))| {
             Row::new([main, Line::styled(side, app.theme.dim()).right_aligned()])
+                .bottom_margin(u16::from(gap == Some(index)))
         }),
         [Constraint::Fill(1), Constraint::Length(width)],
     )
@@ -151,14 +183,24 @@ fn popup(frame: &mut Frame, width: u16, height: u16) -> Rect {
 
 fn draw_help(app: &App, frame: &mut Frame) {
     let mut rows: Vec<Row> = input::bindings(app.screen)
-        .map(|binding| Row::new([binding.1, binding.2]))
+        .map(|binding| {
+            let mut keys = binding.1.to_string();
+            if app.theme.symbols.ascii {
+                for (arrow, name) in [("↑", "Up"), ("↓", "Down"), ("←", "Left"), ("→", "Right")]
+                {
+                    keys = keys.replace(arrow, name);
+                }
+            }
+            Row::new([keys, binding.2.to_string()])
+        })
         .collect();
     if app.screen == Screen::Show {
-        rows.push(Row::new(["0-9", "Jump to episode"]));
+        rows.push(Row::new(["0-9".to_string(), "Jump to episode".to_string()]));
     }
     let area = popup(frame, 48, rows.len() as u16 + 2);
     let table = Table::new(rows, [Constraint::Length(12), Constraint::Fill(1)]).block(
         Block::bordered()
+            .border_set(app.theme.symbols.border)
             .title(" Keys ")
             .border_style(app.theme.heading()),
     );
@@ -188,6 +230,7 @@ fn draw_log(app: &App, frame: &mut Frame) {
     frame.render_widget(
         Paragraph::new(text).scroll((skipped, 0)).block(
             Block::bordered()
+                .border_set(app.theme.symbols.border)
                 .title(" Log ")
                 .border_style(app.theme.heading()),
         ),

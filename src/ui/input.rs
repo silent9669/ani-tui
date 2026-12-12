@@ -38,6 +38,9 @@ pub enum Action {
     Watched,
     Next,
     Reload,
+    No,
+    Confirm,
+    Layout,
 }
 
 /// Keys, how the help names them, what they do, and the action.
@@ -66,6 +69,7 @@ const HOME: &[Binding] = &[
         Action::Switch,
     ),
     (&[Char('x'), KeyCode::Delete], "x", "Remove", Action::Remove),
+    (&[Char('p'), F(2)], "p  F2", "Layout", Action::Layout),
 ];
 
 // Letters are text while searching, so only other keys act.
@@ -82,6 +86,7 @@ const SEARCH: &[Binding] = &[
         "Language, reversed",
         Action::SwitchBack,
     ),
+    (&[F(2)], "F2", "Layout", Action::Layout),
     (&[F(1)], "F1", "Keys", Action::Help),
     (&[Esc], "Esc", "Back", Action::Back),
 ];
@@ -116,6 +121,7 @@ const SHOW: &[Binding] = &[
     (&[Char('w')], "w", "Mark watched", Action::Watched),
     (&[Char('f')], "f", "Favorite", Action::Favorite),
     (&[Char('r')], "r", "Reload episodes", Action::Reload),
+    (&[Char('p'), F(2)], "p  F2", "Layout", Action::Layout),
     (&[Char('/')], "/", "Search", Action::Search),
 ];
 
@@ -131,12 +137,23 @@ const SETTINGS: &[Binding] = &[
     (&[Left, Char('h')], "←", "Change back", Action::Left),
 ];
 
+const SETUP: &[Binding] = &[
+    (&[Char('y')], "y", "Yes", Action::Select),
+    (&[Enter], "Enter", "Choose", Action::Confirm),
+    (&[Char('n')], "n", "No", Action::No),
+    (&[Right, Down, Char('l')], "→", "Next choice", Action::Right),
+    (&[Left, Up, Char('h')], "←", "Previous choice", Action::Left),
+    (&[Esc], "Esc", "Skip", Action::Back),
+    (&[Char('q')], "q", "Quit", Action::Quit),
+];
+
 pub fn bindings(screen: Screen) -> impl Iterator<Item = &'static Binding> {
     let (own, shared) = match screen {
         Screen::Home => (HOME, EVERYWHERE),
         Screen::Search => (SEARCH, &[][..]),
         Screen::Show => (SHOW, EVERYWHERE),
         Screen::Settings => (SETTINGS, EVERYWHERE),
+        Screen::Setup => (SETUP, &[][..]),
     };
     own.iter().chain(shared)
 }
@@ -164,6 +181,12 @@ impl App {
                 Char('n') if self.screen == Screen::Search => self.on_search(Action::Down).await,
                 Char('p') if self.screen == Screen::Search => self.on_search(Action::Up).await,
                 _ => {}
+            }
+            return;
+        }
+        if self.screen == Screen::Setup {
+            if let Some(action) = action(Screen::Setup, key.code) {
+                self.on_setup(action);
             }
             return;
         }
@@ -205,6 +228,7 @@ impl App {
             Action::Quit => self.quit = true,
             Action::Help => self.overlay = Some(Overlay::Help),
             Action::Log => self.overlay = Some(Overlay::Log),
+            Action::Layout => self.next_layout(),
             Action::Settings if self.screen != Screen::Settings => {
                 self.back = self.screen;
                 self.screen = Screen::Settings;
@@ -213,7 +237,7 @@ impl App {
                 Screen::Home => self.on_home(action).await,
                 Screen::Show => self.on_show(action).await,
                 Screen::Settings => self.on_settings(action).await,
-                Screen::Search => {}
+                Screen::Search | Screen::Setup => {}
             },
         }
     }
@@ -245,6 +269,14 @@ impl App {
             }
         }
         true
+    }
+
+    fn next_layout(&mut self) {
+        self.config.ui.layout = self.config.ui.layout.next();
+        self.save_config();
+        self.say(format!("Layout: {}", self.config.ui.layout.name()));
+        // A poster that moves would leave its graphics behind.
+        self.clear_screen = true;
     }
 
     fn edited(&mut self) {
@@ -279,6 +311,7 @@ impl App {
                 }
             }
             Action::Help => self.overlay = Some(Overlay::Help),
+            Action::Layout => self.next_layout(),
             Action::Back => {
                 if self.history.is_empty() && self.favorites.is_empty() {
                     if self.search.query.is_empty() {

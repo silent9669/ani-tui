@@ -4,6 +4,7 @@ use super::images::Covers;
 use super::library::{self, Title};
 use super::playback::{self, Job, Resolved};
 use super::screens;
+use super::setup::Setup;
 use super::theme::Theme;
 use crate::config::{Config, PlayerMode, SubtitleLanguage};
 use crate::db::{Database, WatchHistory};
@@ -16,6 +17,7 @@ use image::DynamicImage;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{enable_raw_mode, EnterAlternateScreen};
+use ratatui::layout::Rect;
 use ratatui::DefaultTerminal;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -69,6 +71,7 @@ pub enum Screen {
     Search,
     Show,
     Settings,
+    Setup,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -175,6 +178,16 @@ pub struct App {
     pub(super) terminal_request: Option<PlayRequest>,
     job: u64,
 
+    pub(super) setup: Option<Setup>,
+    /// Set to open the terminal setup from the event loop.
+    pub(super) setup_requested: bool,
+    /// mpv output to show a test video with.
+    pub(super) video_test: Option<String>,
+    /// Set when a new poster style may need the terminal's answer.
+    ask_terminal: bool,
+    /// Old graphics stay on screen until it is cleared.
+    pub(super) clear_screen: bool,
+
     pub(super) covers: Covers,
     pub(super) info: HashMap<String, Option<AniListMetadata>>,
     focus: (String, Instant),
@@ -188,7 +201,7 @@ impl App {
     pub async fn new(config: Config, db: Arc<Database>) -> Result<Self> {
         let (tx, rx) = unbounded_channel();
         let mut app = Self {
-            theme: Theme::new(&config.ui.accent),
+            theme: Theme::new(&config.ui),
             registry: ProviderRegistry::new(&config),
             metadata: MetadataCache::new(db.clone()),
             covers: Covers::new(db.clone(), tx.clone()),
@@ -212,6 +225,11 @@ impl App {
             playing: None,
             terminal_request: None,
             job: 0,
+            setup: None,
+            setup_requested: false,
+            video_test: None,
+            ask_terminal: false,
+            clear_screen: false,
             info: HashMap::new(),
             focus: (String::new(), Instant::now()),
             status: None,
@@ -219,6 +237,8 @@ impl App {
             quit: false,
             ticks: 0,
         };
+        let (posters, color) = (app.config.ui.posters(), app.theme.truecolor);
+        app.covers.set_mode(posters, color, false);
         app.load_library().await;
         // With nothing to resume, searching is the only thing to do.
         if app.history.is_empty() && app.favorites.is_empty() {
@@ -232,6 +252,11 @@ impl App {
         self.config_path = Some(path);
     }
 
+    /// Shows the terminal setup again on start.
+    pub fn request_setup(&mut self) {
+        self.setup_requested = true;
+    }
+
     pub fn set_initial_search(&mut self, query: String) {
         self.screen = Screen::Search;
         self.search.query = query;
@@ -241,8 +266,12 @@ impl App {
     pub async fn run(&mut self) -> Result<()> {
         let mut terminal = ratatui::init();
         keep_screen_on_background_panics();
-        if self.config.ui.images {
-            self.covers.detect();
+        if !self.config.ui.setup_done {
+            self.setup_requested = true;
+        }
+        if !self.setup_requested {
+            let (posters, color) = (self.config.ui.posters(), self.theme.truecolor);
+            self.covers.set_mode(posters, color, true);
         }
         self.check_for_update();
         let result = self.event_loop(&mut terminal).await;
@@ -254,6 +283,18 @@ impl App {
         while !self.quit {
             self.drain().await;
             self.tick();
+            if std::mem::take(&mut self.setup_requested) {
+                let detected = self.covers.detect();
+                let outputs = Player::terminal_outputs(self.config.player.command.as_deref());
+                self.start_setup(detected, outputs);
+            }
+            if std::mem::take(&mut self.ask_terminal) {
+                let (posters, color) = (self.config.ui.posters(), self.theme.truecolor);
+                self.covers.set_mode(posters, color, true);
+            }
+            if std::mem::take(&mut self.clear_screen) {
+                self.wipe(terminal)?;
+            }
             terminal.draw(|frame| screens::draw(self, frame))?;
             if event::poll(Duration::from_millis(60))? {
                 match event::read()? {
@@ -266,6 +307,12 @@ impl App {
             }
             if let Some(request) = self.terminal_request.take() {
                 self.play_in_terminal(terminal, request).await?;
+            }
+            if let Some(output) = self.video_test.take() {
+                let command = self.config.player.command.clone();
+                let result =
+                    self.hand_over(terminal, || Player::test_video(command.as_deref(), &output))?;
+                self.video_tested(result);
             }
         }
         Ok(())
@@ -298,18 +345,45 @@ impl App {
         let Some(job) = self.playing.as_ref().map(|playing| playing.job) else {
             return Ok(());
         };
-        ratatui::restore();
         let tx = self.tx.clone();
-        let result = Player::play_in_terminal(&request, self.covers.video_output(), move |event| {
-            let _ = tx.send(Msg::Player { job, event });
-        });
+        let output = match self.config.player.terminal_video.as_deref() {
+            Some(output) => format!("{output},tct"),
+            None => self.covers.video_output().to_string(),
+        };
+        let result = self.hand_over(terminal, || {
+            Player::play_in_terminal(&request, &output, move |event| {
+                let _ = tx.send(Msg::Player { job, event });
+            })
+        })?;
+        self.on_msg(Msg::Opened { job, result }).await;
+        Ok(())
+    }
+
+    /// Lends the screen to another program.
+    fn hand_over(
+        &mut self,
+        terminal: &mut DefaultTerminal,
+        program: impl FnOnce() -> Result<()>,
+    ) -> Result<Result<(), String>> {
+        ratatui::restore();
+        let result = program();
         // `ratatui::init` again would stack another panic hook.
         enable_raw_mode()?;
         execute!(std::io::stdout(), EnterAlternateScreen)?;
-        terminal.clear()?;
+        self.wipe(terminal)?;
+        Ok(result.map_err(|error| format!("{error:#}")))
+    }
+
+    /// Clears the screen and draws everything again. `Terminal::clear` is not
+    /// used: it asks for the cursor position, and hangs if the image detection
+    /// that got no answer is still reading input and takes the reply.
+    fn wipe(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+        let size = terminal.size()?;
+        terminal.resize(Rect::new(0, 0, size.width, size.height))?;
         self.covers.redraw();
-        let result = result.map_err(|error| format!("{error:#}"));
-        self.on_msg(Msg::Opened { job, result }).await;
+        if let Some(setup) = self.setup.as_mut() {
+            setup.card.redraw();
+        }
         Ok(())
     }
 
@@ -985,6 +1059,13 @@ impl App {
 
     pub(super) fn apply_settings(&mut self) {
         self.registry = ProviderRegistry::new(&self.config);
+        self.theme = Theme::new(&self.config.ui);
+        let (posters, color) = (self.config.ui.posters(), self.theme.truecolor);
+        // Old graphics would stay behind after a change of poster style.
+        self.clear_screen |= posters != self.covers.mode();
+        self.covers.set_mode(posters, color, false);
+        // The event loop asks the terminal; tests have none to ask.
+        self.ask_terminal = true;
         // Results depend on which sources are on.
         self.search.sent.clear();
         self.save_config();

@@ -1,7 +1,7 @@
 //! One show: its sources, playback choices and episodes.
 
 use super::super::app::{App, Load};
-use crate::config::{Audio, PlayerMode, Quality, SubtitleLanguage};
+use crate::config::{Audio, LayoutStyle, PlayerMode, Quality, SubtitleLanguage};
 use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::Modifier,
@@ -15,23 +15,12 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
         return;
     };
     let title = show.title.clone();
-    let name = Line::raw(title.name.clone());
+    let name = Line::styled(title.name.clone(), app.theme.heading());
     super::draw_header(app, frame, header, name);
 
-    let top = (body.height * 2 / 5).clamp(6, 14);
-    let [info, episodes] =
-        Layout::vertical([Constraint::Length(top), Constraint::Min(0)]).areas(body);
-    let cover_width = if info.width < 60 {
-        0
-    } else {
-        info.height * 4 / 3
-    };
-    let [cover, _, text] = Layout::horizontal([
-        Constraint::Length(cover_width),
-        Constraint::Length(if cover_width == 0 { 0 } else { 2 }),
-        Constraint::Min(0),
-    ])
-    .areas(info);
+    let layout = app.config.ui.layout;
+    let posters = app.covers.enabled() && body.width >= 60;
+    let [cover, text, episodes] = areas(layout, body, posters);
     app.covers.render(frame, cover, title.cover_url());
 
     let Some(show) = app.show.as_ref() else {
@@ -47,11 +36,12 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
         sources.push(Span::styled(format!(" {} ", anime.provider), style));
     }
     if show.favorite {
-        sources.push(Span::styled("  ♥", app.theme.heading()));
+        let favorite = format!("  {}", app.theme.symbols.favorite);
+        sources.push(Span::styled(favorite, app.theme.heading()));
     }
     let player = &app.config.player;
     let choices = format!(
-        "Subs {} · Audio {} · {} · {}",
+        "Subs {} {dot} Audio {} {dot} {} {dot} {}",
         match player.subtitles {
             SubtitleLanguage::English => "EN",
             SubtitleLanguage::Vietnamese => "VI",
@@ -69,23 +59,54 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
             PlayerMode::Window => "Window",
             PlayerMode::Terminal => "Terminal",
         },
+        dot = app.theme.symbols.dot,
     );
-    let mut lines = super::search::describe(app, &title);
-    // The source tabs replace the plain list of sources.
-    let at = lines.len().min(2);
-    if lines.len() > 1 {
-        let position = lines
-            .iter()
-            .position(|line| line.style == app.theme.dim())
-            .unwrap_or(at - 1);
-        lines.remove(position);
+    let mut lines: Vec<Line> = super::search::facts(app, &title).into_iter().collect();
+    lines.push(Line::default());
+    lines.push(Line::from(sources));
+    lines.push(Line::raw(choices));
+    if layout != LayoutStyle::Compact {
+        lines.push(Line::default());
+        lines.extend(super::search::synopsis(app, &title));
     }
-    let at = lines.len().min(2);
-    lines.insert(at.min(lines.len()), Line::from(sources));
-    lines.insert(at.min(lines.len()) + 1, Line::raw(choices));
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), text);
 
     draw_episodes(app, frame, episodes);
+}
+
+/// Where the poster, the details and the episodes go.
+fn areas(layout: LayoutStyle, body: Rect, posters: bool) -> [Rect; 3] {
+    let beside = |area: Rect, width: u16| {
+        let width = if posters { width } else { 0 };
+        let [cover, _, rest] = Layout::horizontal([
+            Constraint::Length(width),
+            Constraint::Length(if width == 0 { 0 } else { 2 }),
+            Constraint::Min(0),
+        ])
+        .areas(area);
+        (cover, rest)
+    };
+    let stacked = |area: Rect, top: u16| -> [Rect; 2] {
+        Layout::vertical([Constraint::Length(top), Constraint::Min(0)]).areas(area)
+    };
+    let details = |height: u16| (height * 2 / 5).clamp(6, 14);
+    match layout {
+        LayoutStyle::Split => {
+            let [info, episodes] = stacked(body, details(body.height));
+            let (cover, text) = beside(info, info.height * 4 / 3);
+            [cover, text, episodes]
+        }
+        LayoutStyle::Poster => {
+            let width = (body.width * 2 / 5).min(body.height.saturating_mul(4) / 3);
+            let (cover, rest) = beside(body, width);
+            let [text, episodes] = stacked(rest, details(rest.height));
+            [cover, text, episodes]
+        }
+        LayoutStyle::Compact => {
+            let [text, episodes] = stacked(body, 4);
+            [Rect::default(), text, episodes]
+        }
+    }
 }
 
 fn draw_episodes(app: &mut App, frame: &mut Frame, area: Rect) {
@@ -106,12 +127,9 @@ fn draw_episodes(app: &mut App, frame: &mut Frame, area: Rect) {
             .as_deref()
             .filter(|title| !title.is_empty() && !title.ends_with(&episode.number.to_string()))
         {
-            heading.push(Span::raw(format!(" · {title}")));
+            heading.push(Span::raw(format!(" {} {title}", app.theme.symbols.dot)));
         }
-        heading.push(Span::styled(
-            format!("  of {}", list.len()),
-            app.theme.dim(),
-        ));
+        heading.push(Span::styled(format!(" / {}", list.len()), app.theme.dim()));
     }
     if !show.jump.is_empty() {
         heading.push(Span::styled(
@@ -122,6 +140,7 @@ fn draw_episodes(app: &mut App, frame: &mut Frame, area: Rect) {
     heading.push(Span::raw(" "));
     let block = Block::new()
         .borders(Borders::TOP)
+        .border_set(app.theme.symbols.border)
         .border_style(app.theme.dim())
         .title(Line::from(heading));
     let inner = block.inner(area);
@@ -167,9 +186,9 @@ fn draw_episodes(app: &mut App, frame: &mut Frame, area: Rect) {
         });
         let watched = show.watched.contains(&episode.number);
         let marker = if resume {
-            "▶"
+            app.theme.symbols.play
         } else if watched {
-            "✓"
+            app.theme.symbols.done
         } else {
             " "
         };

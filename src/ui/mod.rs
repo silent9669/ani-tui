@@ -9,6 +9,7 @@ mod input;
 mod library;
 mod playback;
 mod screens;
+mod setup;
 mod theme;
 
 pub use app::App;
