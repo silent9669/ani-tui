@@ -2,7 +2,7 @@
 
 use super::super::app::{App, HomeTab};
 use ratatui::{
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Flex, Layout, Rect},
     text::{Line, Span},
     widgets::{Paragraph, Wrap},
     Frame,
@@ -65,38 +65,31 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
             };
             let at = if entry.total_seconds > 0 {
                 format!(
-                    "  {} / {}",
+                    "{} / {}",
                     super::clock(entry.position_seconds),
                     super::clock(entry.total_seconds)
                 )
             } else {
                 String::new()
             };
-            (
-                entry.title.clone(),
-                entry.cover_url.clone(),
-                format!(
-                    "Episode {}{at} {} {}",
-                    entry.episode_number, app.theme.symbols.dot, entry.provider
-                ),
-            )
+            (entry.title.clone(), entry.cover_url.clone(), at)
         }
         HomeTab::Favorites => {
             let Some(anime) = app.favorites.get(app.home_selected) else {
                 return;
             };
-            (
-                anime.title.clone(),
-                anime.cover_url.clone(),
-                anime.provider.clone(),
-            )
+            (anime.title.clone(), anime.cover_url.clone(), String::new())
         }
     };
-    let [image, text] = if app.covers.enabled() {
-        Layout::vertical([Constraint::Min(0), Constraint::Length(4)]).areas(area)
+    let image_height = if app.covers.enabled() {
+        super::poster_height(area.width).min(area.height.saturating_sub(4))
     } else {
-        [Rect::default(), area]
+        0
     };
+    // The poster and its caption sit together in the middle of the pane.
+    let [image, text] = Layout::vertical([Constraint::Length(image_height), Constraint::Length(4)])
+        .flex(Flex::Center)
+        .areas(area);
     app.covers.render(frame, image, &cover);
     frame.render_widget(
         Paragraph::new(vec![
@@ -104,6 +97,7 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
             Line::styled(title, app.theme.heading()),
             Line::styled(detail, app.theme.dim()),
         ])
+        .centered()
         .wrap(Wrap { trim: true }),
         text,
     );

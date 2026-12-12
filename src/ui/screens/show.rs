@@ -15,7 +15,7 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
         return;
     };
     let title = show.title.clone();
-    let name = Line::raw(title.name.clone());
+    let name = Line::styled(title.name.clone(), app.theme.heading());
     super::draw_header(app, frame, header, name);
 
     let top = (body.height * 2 / 5).clamp(6, 14);
@@ -72,19 +72,12 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
         },
         dot = app.theme.symbols.dot,
     );
-    let mut lines = super::search::describe(app, &title);
-    // The source tabs replace the plain list of sources.
-    let at = lines.len().min(2);
-    if lines.len() > 1 {
-        let position = lines
-            .iter()
-            .position(|line| line.style == app.theme.dim())
-            .unwrap_or(at - 1);
-        lines.remove(position);
-    }
-    let at = lines.len().min(2);
-    lines.insert(at.min(lines.len()), Line::from(sources));
-    lines.insert(at.min(lines.len()) + 1, Line::raw(choices));
+    let mut lines: Vec<Line> = super::search::facts(app, &title).into_iter().collect();
+    lines.push(Line::default());
+    lines.push(Line::from(sources));
+    lines.push(Line::raw(choices));
+    lines.push(Line::default());
+    lines.extend(super::search::synopsis(app, &title));
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), text);
 
     draw_episodes(app, frame, episodes);
@@ -110,10 +103,7 @@ fn draw_episodes(app: &mut App, frame: &mut Frame, area: Rect) {
         {
             heading.push(Span::raw(format!(" {} {title}", app.theme.symbols.dot)));
         }
-        heading.push(Span::styled(
-            format!("  of {}", list.len()),
-            app.theme.dim(),
-        ));
+        heading.push(Span::styled(format!(" / {}", list.len()), app.theme.dim()));
     }
     if !show.jump.is_empty() {
         heading.push(Span::styled(

@@ -159,7 +159,7 @@ async fn search_merges_sources_and_filters_by_language() {
     let text = screen_text(&mut app, 100, 30);
     assert!(text.contains("Frieren"), "{text}");
     assert!(text.contains("EN VN"), "{text}");
-    assert!(text.contains("Broken · Viet"), "{text}");
+    assert!(text.contains("30 ep"), "{text}");
 
     press(&mut app, KeyCode::Tab).await;
     press(&mut app, KeyCode::Tab).await;
@@ -173,10 +173,8 @@ async fn failing_source_falls_back_and_progress_is_remembered() {
     open_frieren(&mut app).await;
     assert_eq!(app.screen, Screen::Show);
     let text = screen_text(&mut app, 100, 30);
-    assert!(
-        text.contains("Episode 1") && text.contains("of 30"),
-        "{text}"
-    );
+    assert!(text.contains("Episode 1 / 30"), "{text}");
+    assert!(text.contains(" Broken  Viet "), "{text}");
 
     type_text(&mut app, "12").await;
     press(&mut app, KeyCode::Enter).await;

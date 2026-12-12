@@ -94,7 +94,9 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
         width: body.width.min(50),
         ..body
     };
-    super::list(app, frame, area, rows, app.settings_row);
+    // Sources are their own group.
+    let gap = Some(PLAYER_ROWS - 1);
+    super::grouped_list(app, frame, area, rows, app.settings_row, gap);
 }
 
 impl App {

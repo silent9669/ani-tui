@@ -39,20 +39,16 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     }
 }
 
-/// The app name, the screen's own content and how to see the keys.
+/// The screen's own content and the key that lists the others.
 fn draw_header(app: &App, frame: &mut Frame, area: Rect, content: Line) {
     let hint = if app.screen == Screen::Search {
-        "F1 keys"
+        "F1"
     } else {
-        "? keys"
+        "?"
     };
-    let [name, middle, keys] = Layout::horizontal([
-        Constraint::Length(9),
-        Constraint::Min(0),
-        Constraint::Length(hint.len() as u16),
-    ])
-    .areas(Rect { height: 1, ..area });
-    frame.render_widget(Line::styled("ani-tui", app.theme.heading()), name);
+    let [middle, keys] =
+        Layout::horizontal([Constraint::Min(0), Constraint::Length(hint.len() as u16)])
+            .areas(Rect { height: 1, ..area });
     frame.render_widget(content, middle);
     frame.render_widget(Line::styled(hint, app.theme.dim()), keys);
 }
@@ -119,6 +115,12 @@ pub(super) fn with_preview(area: Rect) -> (Rect, Option<Rect>) {
     (list, Some(preview))
 }
 
+/// Rows for a poster `width` cells wide: two by three, with cells twice as tall
+/// as they are wide.
+pub(super) fn poster_height(width: u16) -> u16 {
+    width.saturating_mul(3) / 4
+}
+
 /// A list with a highlighted row that scrolls to stay visible.
 pub(super) fn list(
     app: &App,
@@ -127,14 +129,27 @@ pub(super) fn list(
     rows: Vec<(Line<'_>, String)>,
     selected: usize,
 ) {
+    grouped_list(app, frame, area, rows, selected, None);
+}
+
+/// A list with a blank line after row `gap`.
+pub(super) fn grouped_list(
+    app: &App,
+    frame: &mut Frame,
+    area: Rect,
+    rows: Vec<(Line<'_>, String)>,
+    selected: usize,
+    gap: Option<usize>,
+) {
     let width = rows
         .iter()
         .map(|(_, side)| Line::raw(side.as_str()).width())
         .max()
         .unwrap_or(0) as u16;
     let table = Table::new(
-        rows.into_iter().map(|(main, side)| {
+        rows.into_iter().enumerate().map(|(index, (main, side))| {
             Row::new([main, Line::styled(side, app.theme.dim()).right_aligned()])
+                .bottom_margin(u16::from(gap == Some(index)))
         }),
         [Constraint::Fill(1), Constraint::Length(width)],
     )

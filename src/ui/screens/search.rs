@@ -62,21 +62,27 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
     super::list(app, frame, list_area, rows, app.search.selected);
 
     if let (Some(area), Some(title)) = (preview, visible.get(app.search.selected)) {
-        let [image, text] = if app.covers.enabled() {
-            Layout::vertical([Constraint::Percentage(55), Constraint::Min(0)]).areas(area)
+        let image_height = if app.covers.enabled() {
+            super::poster_height(area.width).min(area.height * 3 / 5)
         } else {
-            [Rect::default(), area]
+            0
         };
+        let [image, text] =
+            Layout::vertical([Constraint::Length(image_height), Constraint::Min(0)]).areas(area);
         app.covers.render(frame, image, title.cover_url());
-        frame.render_widget(
-            Paragraph::new(describe(app, title)).wrap(Wrap { trim: true }),
-            text,
-        );
+        let mut lines = vec![
+            Line::default(),
+            Line::styled(title.name.clone(), app.theme.heading()).centered(),
+        ];
+        lines.extend(facts(app, title).map(Line::centered));
+        lines.push(Line::default());
+        lines.extend(synopsis(app, title));
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), text);
     }
 }
 
-/// Name, facts, sources and synopsis of a show.
-pub(super) fn describe<'a>(app: &App, title: &Title) -> Vec<Line<'a>> {
+/// Score, length and genres, whichever are known.
+pub(super) fn facts<'a>(app: &App, title: &Title) -> Option<Line<'a>> {
     let info = app.info.get(&title.name).and_then(Option::as_ref);
     let mut facts = Vec::new();
     if let Some(score) = info.and_then(|info| info.rating) {
@@ -95,34 +101,25 @@ pub(super) fn describe<'a>(app: &App, title: &Title) -> Vec<Line<'a>> {
         facts.push(format!("{episodes} ep"));
     }
     if let Some(info) = info {
-        facts.extend(info.genres.iter().take(3).cloned());
-    }
-    let sources: Vec<&str> = title
-        .sources
-        .iter()
-        .map(|anime| anime.provider.as_str())
-        .collect();
-
-    let mut lines = vec![Line::styled(title.name.clone(), app.theme.heading())];
-    if !facts.is_empty() {
-        lines.push(Line::raw(
-            facts.join(&format!(" {} ", app.theme.symbols.dot)),
-        ));
+        facts.extend(info.genres.iter().take(2).cloned());
     }
     let separator = format!(" {} ", app.theme.symbols.dot);
-    lines.push(Line::styled(sources.join(&separator), app.theme.dim()));
+    (!facts.is_empty()).then(|| Line::raw(facts.join(&separator)))
+}
+
+pub(super) fn synopsis<'a>(app: &App, title: &Title) -> Vec<Line<'a>> {
+    let info = app.info.get(&title.name).and_then(Option::as_ref);
     let synopsis = info
         .and_then(|info| info.description.as_deref())
         .or_else(|| title.sources.iter().find_map(|a| a.synopsis.as_deref()));
-    if let Some(synopsis) = synopsis {
-        lines.push(Line::default());
-        lines.extend(
+    synopsis
+        .map(|synopsis| {
             plain_text(synopsis)
                 .lines()
-                .map(|l| Line::raw(l.to_string())),
-        );
-    }
-    lines
+                .map(|line| Line::raw(line.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Synopses arrive with HTML tags and entities.
