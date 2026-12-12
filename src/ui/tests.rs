@@ -408,13 +408,34 @@ async fn text_art_is_never_picked_unasked() {
         let dir = scratch();
         let mut app = app_at(&dir).await;
         app.start_setup(detected, None);
-        // Accept whatever each step starts on.
-        for _ in 0..6 {
+        press(&mut app, KeyCode::Char('y')).await; // symbols
+                                                   // A stray Enter does not claim to see icons.
+        press(&mut app, KeyCode::Enter).await;
+        assert!(screen_text(&mut app, 80, 24).contains("Are these four icons?"));
+        press(&mut app, KeyCode::Char('n')).await;
+        press(&mut app, KeyCode::Char('y')).await; // colour
+
+        // Accept what the pickers start on, then close the mpv notice.
+        for _ in 0..3 {
             press(&mut app, KeyCode::Enter).await;
         }
+        assert_eq!(app.screen, Screen::Search);
+        assert_eq!(app.config.ui.symbols, SymbolSet::Unicode);
         assert_eq!(app.config.ui.posters, Some(Posters::Auto));
         assert_eq!(app.config.ui.layout, LayoutStyle::Split);
     }
+}
+
+#[tokio::test]
+async fn covers_turned_off_before_the_setup_stay_off() {
+    let dir = scratch();
+    let mut app = app_at(&dir).await;
+    app.config.ui.images = false;
+    app.start_setup(ProtocolType::Kitty, None);
+    for answer in ['y', 'n', 'y'] {
+        press(&mut app, KeyCode::Char(answer)).await;
+    }
+    assert!(screen_text(&mut app, 80, 24).contains("Posters: No image"));
 }
 
 #[tokio::test]

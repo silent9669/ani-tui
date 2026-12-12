@@ -107,6 +107,13 @@ impl App {
     pub(super) fn on_setup(&mut self, action: Action) {
         match action {
             Action::Select => self.answer(true),
+            // Enter must not say yes to a question about what is visible.
+            Action::Confirm if self.picking() => self.answer(true),
+            Action::Confirm => {
+                if let Some(Step::NoPlayer) = self.setup.as_ref().map(|setup| &setup.step) {
+                    self.answer(true);
+                }
+            }
             Action::No if self.picking() => self.browse(true),
             Action::Right => self.browse(true),
             Action::Left => self.browse(false),
@@ -141,7 +148,7 @@ impl App {
                 let choices = poster_choices(setup.detected, self.config.ui.symbols);
                 // Start on the saved choice if it works anywhere, otherwise on
                 // what this terminal reports.
-                let saved = self.config.ui.posters.filter(|saved| {
+                let saved = Some(self.config.ui.posters()).filter(|saved| {
                     matches!(saved, Posters::Blocks | Posters::Ascii | Posters::Off)
                 });
                 let at = saved

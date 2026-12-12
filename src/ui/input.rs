@@ -39,6 +39,7 @@ pub enum Action {
     Next,
     Reload,
     No,
+    Confirm,
     Layout,
 }
 
@@ -137,7 +138,8 @@ const SETTINGS: &[Binding] = &[
 ];
 
 const SETUP: &[Binding] = &[
-    (&[Char('y'), Enter], "y", "Yes", Action::Select),
+    (&[Char('y')], "y", "Yes", Action::Select),
+    (&[Enter], "Enter", "Choose", Action::Confirm),
     (&[Char('n')], "n", "No", Action::No),
     (&[Right, Down, Char('l')], "→", "Next choice", Action::Right),
     (&[Left, Up, Char('h')], "←", "Previous choice", Action::Left),
