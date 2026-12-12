@@ -1,57 +1,26 @@
-# ani-tui configuration file
-# Place this file at:
-#   macOS: ~/Library/Application Support/ani-tui/config.toml
-#   Windows: %APPDATA%\ani-tui\config.toml
-#   Linux: ~/.config/ani-tui/config.toml
-
-[player]
-# Default media player: "mpv" or "iina" (macOS only)
-default = "mpv"
-
-# Preferred quality: "1080p", "720p", "480p", or leave empty for best available
-# quality = "1080p"
-
-# Disable subtitles by default
-# no_subs = false
-
-[ui]
-# Enable image preview in terminal (requires chafa)
-image_preview = true
-
-# Theme: "dark" or "light"
-theme = "dark"
+# ani-tui configuration. Every setting can also be changed in the app (press ",").
+#   macOS:   ~/Library/Application Support/com.silent9669.ani-tui/config.toml
+#   Windows: %APPDATA%\silent9669\ani-tui\config\config.toml
+#   Linux:   ~/.config/ani-tui/config.toml
 
 [sources]
-# Enable Miruro source (English subtitles)
-miruro = true
+miruro = true    # English and Vietnamese subtitles
+hianime = true   # English
+anizone = true   # English
+animegg = true   # English
+moviebox = true  # English
+kkphim = true    # Vietnamese
+vsmov = true     # Vietnamese
 
-# Enable AniZone source (English subtitles)
-anizone = true
+[player]
+mode = "window"       # "window" or "terminal" (video inside the terminal)
+# command = "mpv"     # or "/Applications/IINA.app/Contents/MacOS/iina-cli"
+quality = "best"      # "best" or "low"
+audio = "ja"          # "ja", "en" or "vi"
+subtitles = "en"      # "en" or "vi"
+autoplay_next = true
+skip_intro = true
 
-# Enable AnimeGG source (English subtitles)
-animegg = true
-
-# Enable MovieBox source (English subtitles)
-moviebox = true
-
-# Enable KKPhim source (Vietnamese subtitles/dub)
-kkphim = true
-
-# Enable VSMov source (Vietnamese subtitles)
-vsmov = true
-
-[cache]
-# Metadata cache TTL in days (AniList data)
-metadata_ttl_days = 7
-
-# Maximum image cache size in MB
-image_cache_size_mb = 100
-
-# Maximum images in memory cache
-memory_cache_size = 50
-
-[keybindings]
-# Custom keybindings (optional)
-# search = "S"
-# toggle_sources = "C"
-# quit = "q"
+[ui]
+images = true
+accent = "#e50914"

@@ -2,22 +2,19 @@
 
 A Netflix-inspired TUI (Terminal User Interface) for streaming anime.
 
-![Demo](demo1.gif)
-
-![Version](https://img.shields.io/badge/version-3.9.0-blue.svg)
+![Version](https://img.shields.io/badge/version-4.0.0-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg)
 
 ## Features
 
-- 🎬 Stream anime and films from multiple sources
-  - English: Miruro, AniZone, AnimeGG, MovieBox
-  - Vietnamese: KKPhim, VSMov
-- 🌐 Multiple subtitle languages supported (English, Vietnamese)
-- 🔍 Search and browse anime catalog
-- 📺 Continue watching from where you left off
-- 🖼️ Image previews in terminal (iTerm2, Kitty, Warp, Windows Terminal)
-- ⌨️ Keyboard-driven interface
-- 🔄 Auto-update support
+- Seven sources searched at once, with results merged by show
+  - English: Miruro, HiAnime, AniZone, AnimeGG, MovieBox
+  - Vietnamese: KKPhim, VSMov (Miruro also has Vietnamese subtitles)
+- Falls back to another source when one cannot play an episode
+- Pick subtitle language, audio (Japanese, English dub, Vietnamese) and quality
+- Cover art, episode grid, watch history, favorites
+- Intro and outro skipping, autoplay of the next episode
+- Plays in an mpv or IINA window, or inside the terminal
 
 ## Installation
 
@@ -50,10 +47,6 @@ curl -fsSL https://raw.githubusercontent.com/silent9669/ani-tui/master/packaging
   - Windows: installed or configured by the PowerShell installer
   - Linux: `sudo apt install mpv`
 
-- **chafa** (optional) - For image previews in unsupported terminals
-  - macOS: `brew install chafa`
-  - Linux: `sudo apt install chafa`
-
 ## Usage
 
 ```bash
@@ -70,29 +63,28 @@ ani-tui --update
 ani-tui --help
 ```
 
-## Key Bindings
+## Keys
 
-| Key       | Action        |
-| --------- | ------------- |
-| `↑/↓`     | Navigate      |
-| `Enter`   | Select        |
-| `Esc`     | Back          |
-| `Shift+S` | Change source |
-| `Shift+R` | View activity logs |
-| `q`       | Quit          |
+Press `?` or `F1` for the keys of the current screen.
 
-## Supported Terminals
+| Screen | Key | Action |
+| ------ | --- | ------ |
+| Any | `,` / `L` / `Esc` / `q` | Settings / log / back / quit |
+| Home | `Enter` / `o` | Resume / episodes |
+| Home | `/` / `Tab` / `x` | Search / favorites / remove |
+| Search | `Tab` | All, English or Vietnamese |
+| Show | `hjkl`, `[` `]`, digits | Move, page, jump to episode |
+| Show | `Enter` / `n` | Play / play the next episode |
+| Show | `Tab` | Next source |
+| Show | `v` / `a` / `z` | Subtitles / audio / quality |
+| Show | `t` | Window or terminal playback |
+| Show | `w` / `f` / `r` | Watched / favorite / reload |
 
-| Terminal               | Image Support |
-| ---------------------- | ------------- |
-| iTerm2 (macOS)         | ✅ Full       |
-| Kitty                  | ✅ Full       |
-| Warp                   | ✅ Full       |
-| WezTerm                | ✅ Full       |
-| Windows Terminal       | ✅ Stable text image fallback |
-| Terminal.app           | ❌ Text only  |
+While typing in search, letters are text; use `Ctrl+N`, `Ctrl+P` and `Ctrl+U` to move and clear.
 
-On Windows, Kitty or WezTerm are recommended for normal terminal image previews. Windows Terminal uses the stable halfblock fallback by default. You can force a renderer with `ANI_TUI_IMAGE_PROTOCOL=kitty|iterm2|sixel|halfblocks|auto`.
+## Terminals
+
+Covers use the Kitty, iTerm2 or Sixel protocol when the terminal has it (Kitty, Ghostty, iTerm2, WezTerm, Warp), and colored half blocks elsewhere. Playback inside the terminal (`t`) uses Kitty graphics where available and text cells otherwise.
 
 ## Documentation
 

@@ -13,10 +13,13 @@ async fn main() -> anyhow::Result<()> {
             .collect::<Vec<_>>()
     );
 
+    let query = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "one piece".to_string());
     for provider in registry.list_providers() {
         let name = provider.name().to_string();
         println!("\n=== {} ===", name);
-        let results = match provider.search("one piece").await {
+        let results = match provider.search(&query).await {
             Ok(r) => r,
             Err(e) => {
                 println!("  SEARCH FAILED: {e:#}");
@@ -72,6 +75,10 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
             Err(e) => println!("  STREAM FAILED: {e:#}"),
+        }
+        match provider.get_dubbed_stream_url(&target.id).await {
+            Ok(stream) => println!("  DUB OK: {}", stream.video_url),
+            Err(e) => println!("  DUB: {e:#}"),
         }
     }
     Ok(())

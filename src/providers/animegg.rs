@@ -82,6 +82,7 @@ impl AnimeGgProvider {
                     id: capture["id"].to_string(),
                     provider: "AnimeGG".into(),
                     title: clean_html(&capture["title"]),
+                    alt_title: None,
                     cover_url: Self::absolute_url(&capture["cover"])?,
                     language: Language::English,
                     total_episodes: capture["episodes"].parse().ok(),
@@ -174,10 +175,6 @@ impl AnimeProvider for AnimeGgProvider {
 
     fn language(&self) -> Language {
         Language::English
-    }
-
-    fn supported_languages(&self) -> Vec<String> {
-        vec!["en".into()]
     }
 
     async fn search(&self, query: &str) -> Result<Vec<Anime>> {

@@ -66,10 +66,6 @@ impl AnimeProvider for KkphimProvider {
         Language::Vietnamese
     }
 
-    fn supported_languages(&self) -> Vec<String> {
-        vec!["🇻🇳".to_string()]
-    }
-
     async fn search(&self, query: &str) -> Result<Vec<Anime>> {
         let search_url = format!("{}/tim-kiem", KKPHIM_API);
 
@@ -122,6 +118,7 @@ impl AnimeProvider for KkphimProvider {
                             id: slug,
                             provider: "KKPhim".to_string(),
                             title: name,
+                            alt_title: item["origin_name"].as_str().map(str::to_string),
                             cover_url: image_url,
                             language: Language::Vietnamese,
                             total_episodes: episode_count,

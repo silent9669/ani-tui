@@ -7,7 +7,6 @@ class AniTui < Formula
   head "https://github.com/silent9669/ani-tui.git", branch: "master"
 
   depends_on "rust" => :build
-  depends_on "chafa"
   depends_on "mpv"
 
   def install

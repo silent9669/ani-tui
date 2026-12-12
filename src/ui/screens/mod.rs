@@ -1,0 +1,196 @@
+//! Drawing. Every screen is a header line, a body and a status line.
+
+mod home;
+mod search;
+mod settings;
+mod show;
+
+use super::app::{App, Overlay, Screen};
+use super::input;
+use crate::player::Player;
+use ratatui::{
+    layout::{Constraint, Layout, Rect},
+    text::{Line, Span},
+    widgets::{Block, Clear, Paragraph, Row, Table},
+    Frame,
+};
+
+const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+pub fn draw(app: &mut App, frame: &mut Frame) {
+    let [header, body, status] = Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Min(0),
+        Constraint::Length(1),
+    ])
+    .areas(frame.area().inner(ratatui::layout::Margin::new(1, 0)));
+
+    match app.screen {
+        Screen::Home => home::draw(app, frame, header, body),
+        Screen::Search => search::draw(app, frame, header, body),
+        Screen::Show => show::draw(app, frame, header, body),
+        Screen::Settings => settings::draw(app, frame, header, body),
+    }
+    draw_status(app, frame, status);
+    match app.overlay {
+        Some(Overlay::Help) => draw_help(app, frame),
+        Some(Overlay::Log) => draw_log(app, frame),
+        None => {}
+    }
+}
+
+/// The app name, the screen's own content and how to see the keys.
+fn draw_header(app: &App, frame: &mut Frame, area: Rect, content: Line) {
+    let hint = if app.screen == Screen::Search {
+        "F1 keys"
+    } else {
+        "? keys"
+    };
+    let [name, middle, keys] = Layout::horizontal([
+        Constraint::Length(9),
+        Constraint::Min(0),
+        Constraint::Length(hint.len() as u16),
+    ])
+    .areas(Rect { height: 1, ..area });
+    frame.render_widget(Line::styled("ani-tui", app.theme.heading()), name);
+    frame.render_widget(content, middle);
+    frame.render_widget(Line::styled(hint, app.theme.dim()), keys);
+}
+
+pub(super) fn spinner(app: &App) -> char {
+    SPINNER[app.ticks % SPINNER.len()]
+}
+
+fn draw_status(app: &App, frame: &mut Frame, area: Rect) {
+    let playing = app.playing.as_ref().map(|playing| {
+        let what = format!("{} · {}", playing.anime.title, playing.episode.number);
+        if playing.started {
+            let time = if playing.duration > 0 {
+                format!(
+                    "  {} / {}",
+                    clock(playing.position),
+                    clock(playing.duration)
+                )
+            } else {
+                String::new()
+            };
+            format!("▶ {what}{time}  ({})", playing.anime.provider)
+        } else {
+            format!("{} {what}  ({})", spinner(app), playing.anime.provider)
+        }
+    });
+    let message = app.status.as_ref().map(|(message, _)| message.clone());
+    let text = match (message, playing) {
+        (Some(message), _) => Line::styled(message, app.theme.heading()),
+        (None, Some(playing)) => Line::raw(playing),
+        _ => Line::default(),
+    };
+    frame.render_widget(text, area);
+}
+
+pub(super) fn clock(seconds: u64) -> String {
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+/// Splits off a preview column when the terminal is wide enough for one.
+pub(super) fn with_preview(area: Rect) -> (Rect, Option<Rect>) {
+    if area.width < 70 {
+        return (area, None);
+    }
+    let [list, _, preview] = Layout::horizontal([
+        Constraint::Fill(3),
+        Constraint::Length(2),
+        Constraint::Fill(2),
+    ])
+    .areas(area);
+    (list, Some(preview))
+}
+
+/// A list with a highlighted row that scrolls to stay visible.
+pub(super) fn list(
+    app: &App,
+    frame: &mut Frame,
+    area: Rect,
+    rows: Vec<(Line<'_>, String)>,
+    selected: usize,
+) {
+    let width = rows
+        .iter()
+        .map(|(_, side)| Line::raw(side.as_str()).width())
+        .max()
+        .unwrap_or(0) as u16;
+    let table = Table::new(
+        rows.into_iter().map(|(main, side)| {
+            Row::new([main, Line::styled(side, app.theme.dim()).right_aligned()])
+        }),
+        [Constraint::Fill(1), Constraint::Length(width)],
+    )
+    .column_spacing(2)
+    .row_highlight_style(app.theme.selected());
+    let mut state = ratatui::widgets::TableState::default().with_selected(Some(selected));
+    frame.render_stateful_widget(table, area, &mut state);
+}
+
+fn popup(frame: &mut Frame, width: u16, height: u16) -> Rect {
+    let area = frame.area();
+    let (width, height) = (width.min(area.width), height.min(area.height));
+    let area = Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    };
+    frame.render_widget(Clear, area);
+    area
+}
+
+fn draw_help(app: &App, frame: &mut Frame) {
+    let mut rows: Vec<Row> = input::bindings(app.screen)
+        .map(|binding| Row::new([binding.1, binding.2]))
+        .collect();
+    if app.screen == Screen::Show {
+        rows.push(Row::new(["0-9", "Jump to episode"]));
+    }
+    let area = popup(frame, 48, rows.len() as u16 + 2);
+    let table = Table::new(rows, [Constraint::Length(12), Constraint::Fill(1)]).block(
+        Block::bordered()
+            .title(" Keys ")
+            .border_style(app.theme.heading()),
+    );
+    frame.render_widget(table, area);
+}
+
+fn draw_log(app: &App, frame: &mut Frame) {
+    let screen = frame.area();
+    let area = popup(
+        frame,
+        screen.width.saturating_sub(4),
+        screen.height.saturating_sub(2),
+    );
+    let player = std::fs::read(Player::log_path()).unwrap_or_default();
+    let player = String::from_utf8_lossy(&player);
+    let lines: Vec<&str> = player.lines().collect();
+    let tail = &lines[lines.len().saturating_sub(200)..];
+    let inner = usize::from(area.height.saturating_sub(2));
+    let text: Vec<Line> = app
+        .log
+        .iter()
+        .map(|entry| Line::from(Span::styled(entry.as_str(), app.theme.heading())))
+        .chain(tail.iter().map(|line| Line::raw(*line)))
+        .collect();
+    // Newest entries are at the bottom. Long lines are cut, not wrapped.
+    let skipped = text.len().saturating_sub(inner) as u16;
+    frame.render_widget(
+        Paragraph::new(text).scroll((skipped, 0)).block(
+            Block::bordered()
+                .title(" Log ")
+                .border_style(app.theme.heading()),
+        ),
+        area,
+    );
+}

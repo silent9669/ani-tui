@@ -12,7 +12,6 @@ class AniTui < Formula
     :sequoia, # macOS 15
   ]
   depends_on "rust" => :build
-  depends_on "chafa"
   depends_on "mpv"
 
   def install

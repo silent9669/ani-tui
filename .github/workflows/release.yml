@@ -37,7 +37,7 @@ jobs:
           ${{ runner.os }}-${{ matrix.target }}-cargo-
     
     - name: Build
-      run: cargo build --release --target ${{ matrix.target }}
+      run: cargo build --locked --release --target ${{ matrix.target }}
     
     - name: Package
       run: |
@@ -71,7 +71,7 @@ jobs:
           ${{ runner.os }}-windows-cargo-
     
     - name: Build
-      run: cargo build --release
+      run: cargo build --locked --release
     
     - name: Package
       shell: pwsh
@@ -115,7 +115,7 @@ jobs:
           ${{ runner.os }}-linux-cargo-
     
     - name: Build
-      run: cargo build --release
+      run: cargo build --locked --release
     
     - name: Package
       run: |
@@ -158,6 +158,7 @@ jobs:
           
           # Or using Homebrew
           brew tap silent9669/tap
+          brew trust silent9669/tap
           brew install ani-tui
           ```
           

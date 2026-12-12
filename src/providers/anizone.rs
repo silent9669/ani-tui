@@ -87,6 +87,7 @@ impl AniZoneProvider {
                     id: item["slug"].as_str()?.to_string(),
                     provider: "AniZone".into(),
                     title: item["main_title"].as_str()?.to_string(),
+                    alt_title: None,
                     cover_url: item["cover"].as_str().unwrap_or_default().to_string(),
                     language: Language::English,
                     total_episodes: item["episode_count"]
@@ -132,7 +133,7 @@ impl AniZoneProvider {
                 .into_iter()
                 .flatten()
                 .filter_map(|track| {
-                    let language = track["title"].as_str()?.to_string();
+                    let language = without_group(track["title"].as_str()?);
                     if !language.to_ascii_lowercase().starts_with("english") {
                         return None;
                     }
@@ -162,14 +163,17 @@ impl AniZoneProvider {
                 })
                 .collect::<Vec<_>>()
         };
+        // Full dialogue first; signs-only tracks are a last resort.
         subtitles.sort_by_key(|track| {
             let label = track.language.to_ascii_lowercase();
             if label.contains("full subtitles") {
                 0
-            } else if label == "english" {
-                1
-            } else {
+            } else if label.contains("signs") || label.contains("songs") {
+                3
+            } else if label.contains("(cc)") {
                 2
+            } else {
+                1
             }
         });
         anyhow::ensure!(
@@ -217,6 +221,15 @@ impl AniZoneProvider {
     }
 }
 
+/// Drops the release group some titles start with, such as "[ToonsHub] ".
+fn without_group(title: &str) -> String {
+    title
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+        .map_or(title, |(_, name)| name.trim_start())
+        .to_string()
+}
+
 #[async_trait]
 impl AnimeProvider for AniZoneProvider {
     fn name(&self) -> &str {
@@ -225,10 +238,6 @@ impl AnimeProvider for AniZoneProvider {
 
     fn language(&self) -> Language {
         Language::English
-    }
-
-    fn supported_languages(&self) -> Vec<String> {
-        vec!["en".into()]
     }
 
     async fn search(&self, query: &str) -> Result<Vec<Anime>> {
@@ -277,6 +286,15 @@ fn decode_html(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn release_group_tags_are_ignored() {
+        assert_eq!(
+            super::without_group("[ToonsHub] English (United States)"),
+            "English (United States)"
+        );
+        assert_eq!(super::without_group("English"), "English");
+    }
+
     use super::*;
 
     #[test]
