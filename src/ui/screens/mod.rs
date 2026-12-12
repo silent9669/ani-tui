@@ -8,6 +8,7 @@ mod show;
 
 use super::app::{App, Overlay, Screen};
 use super::input;
+use crate::config::LayoutStyle;
 use crate::player::Player;
 use ratatui::{
     layout::{Constraint, Layout, Rect},
@@ -101,18 +102,26 @@ pub(super) fn clock(seconds: u64) -> String {
     }
 }
 
-/// Splits off a preview column when the terminal is wide enough for one.
-pub(super) fn with_preview(area: Rect) -> (Rect, Option<Rect>) {
-    if area.width < 70 {
+/// The list, and a preview column if the layout has one and there is room.
+pub(super) fn with_preview(app: &App, area: Rect) -> (Rect, Option<Rect>) {
+    let layout = app.config.ui.layout;
+    if area.width < 70 || layout == LayoutStyle::Compact {
         return (area, None);
     }
-    let [list, _, preview] = Layout::horizontal([
-        Constraint::Fill(3),
+    let (left, right) = match layout {
+        LayoutStyle::Poster => (1, 1),
+        _ => (3, 2),
+    };
+    let [left, _, right] = Layout::horizontal([
+        Constraint::Fill(left),
         Constraint::Length(2),
-        Constraint::Fill(2),
+        Constraint::Fill(right),
     ])
     .areas(area);
-    (list, Some(preview))
+    match layout {
+        LayoutStyle::Poster => (right, Some(left)),
+        _ => (left, Some(right)),
+    }
 }
 
 /// Rows for a poster `width` cells wide: two by three, with cells twice as tall

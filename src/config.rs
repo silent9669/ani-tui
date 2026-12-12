@@ -162,6 +162,35 @@ pub enum SymbolSet {
     Ascii,
 }
 
+/// Where lists, posters and episodes go.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum LayoutStyle {
+    /// Lists with the poster beside them.
+    #[default]
+    Split,
+    /// A large poster on the left.
+    Poster,
+    /// Text only panes, the most room for lists and episodes.
+    Compact,
+}
+
+impl LayoutStyle {
+    pub const ALL: [Self; 3] = [Self::Split, Self::Poster, Self::Compact];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Split => "Split",
+            Self::Poster => "Poster",
+            Self::Compact => "Compact",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct UiConfig {
@@ -172,6 +201,7 @@ pub struct UiConfig {
     pub setup_done: bool,
     pub posters: Option<Posters>,
     pub symbols: SymbolSet,
+    pub layout: LayoutStyle,
     /// Unset means guess from the environment.
     pub truecolor: Option<bool>,
 }
@@ -184,6 +214,7 @@ impl Default for UiConfig {
             setup_done: false,
             posters: None,
             symbols: SymbolSet::default(),
+            layout: LayoutStyle::default(),
             truecolor: None,
         }
     }
@@ -268,6 +299,7 @@ mod tests {
         config.ui.setup_done = true;
         config.ui.posters = Some(Posters::Blocks);
         config.ui.symbols = SymbolSet::Nerd;
+        config.ui.layout = LayoutStyle::Compact;
         config.ui.truecolor = Some(false);
         let text = toml::to_string_pretty(&config).unwrap();
         assert_eq!(toml::from_str::<Config>(&text).unwrap(), config);

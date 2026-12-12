@@ -14,11 +14,13 @@ pub enum Step {
     /// Is a Nerd Font installed?
     Icons,
     Colour,
-    /// Which way of drawing a picture works, tried in order.
+    /// The user browses the ways of drawing a picture and picks one.
     Posters {
         choices: Vec<Posters>,
         at: usize,
     },
+    /// Likewise for the layout presets.
+    Layout,
     /// Offer to play a test video with each mpv output in turn.
     Video {
         at: usize,
@@ -51,6 +53,24 @@ fn graphics(protocol: ProtocolType) -> Option<Posters> {
         ProtocolType::Iterm2 => Some(Posters::Iterm2),
         ProtocolType::Halfblocks => None,
     }
+}
+
+/// The poster styles to offer: the likely ones first, text art never by itself.
+fn poster_choices(detected: Option<Posters>, symbols: SymbolSet) -> Vec<Posters> {
+    let mut choices: Vec<Posters> = detected.into_iter().collect();
+    // Half blocks are Unicode characters.
+    if symbols != SymbolSet::Ascii {
+        choices.extend([Posters::Blocks, Posters::Ascii, Posters::Off]);
+    } else {
+        choices.extend([Posters::Off, Posters::Ascii]);
+    }
+    // The terminal did not report these, but it may still draw them.
+    for other in [Posters::Kitty, Posters::Iterm2, Posters::Sixel] {
+        if !choices.contains(&other) {
+            choices.push(other);
+        }
+    }
+    choices
 }
 
 /// A picture with fine lines, which only real graphics can show sharply.
@@ -87,6 +107,9 @@ impl App {
     pub(super) fn on_setup(&mut self, action: Action) {
         match action {
             Action::Select => self.answer(true),
+            Action::No if self.picking() => self.browse(true),
+            Action::Right => self.browse(true),
+            Action::Left => self.browse(false),
             Action::No => self.answer(false),
             Action::Back => self.finish_setup(),
             Action::Quit => self.quit = true,
@@ -115,51 +138,50 @@ impl App {
             }
             Step::Colour => {
                 self.config.ui.truecolor = Some(yes);
-                // What the terminal reported comes first, then everything else.
-                let mut choices: Vec<Posters> = setup.detected.into_iter().collect();
-                for other in [Posters::Kitty, Posters::Iterm2, Posters::Sixel] {
-                    if !choices.contains(&other) {
-                        choices.push(other);
-                    }
-                }
-                // Half blocks are Unicode characters.
-                if self.config.ui.symbols != SymbolSet::Ascii {
-                    choices.push(Posters::Blocks);
-                }
-                choices.push(Posters::Ascii);
-                setup.step = Step::Posters { choices, at: 0 };
+                let choices = poster_choices(setup.detected, self.config.ui.symbols);
+                // Start on the saved choice if it works anywhere, otherwise on
+                // what this terminal reports.
+                let saved = self.config.ui.posters.filter(|saved| {
+                    matches!(saved, Posters::Blocks | Posters::Ascii | Posters::Off)
+                });
+                let at = saved
+                    .and_then(|saved| choices.iter().position(|c| *c == saved))
+                    .unwrap_or(0);
+                setup.step = Step::Posters { choices, at };
             }
             Step::Posters { choices, at } => {
-                if !yes && *at + 1 < choices.len() {
-                    *at += 1;
-                } else {
-                    // Try mpv's version of what just worked first, else plain text.
-                    let preferred = match choices[*at] {
-                        Posters::Kitty if yes => "kitty",
-                        Posters::Sixel if yes => "sixel",
-                        _ => "tct",
-                    };
-                    if let Some(outputs) = setup.outputs.as_mut() {
-                        outputs.sort_by_key(|output| match output.as_str() {
-                            output if output == preferred => 0,
-                            "tct" => 1,
-                            _ => 2,
-                        });
-                    }
-                    self.config.ui.posters = Some(match choices[*at] {
-                        _ if !yes => Posters::Off,
-                        // Checked again at each start, so it follows the terminal.
-                        chosen if Some(chosen) == setup.detected => Posters::Auto,
-                        chosen => chosen,
+                let chosen = choices[*at];
+                // Try mpv's version of what was picked first, else plain text.
+                let preferred = match chosen {
+                    Posters::Kitty => "kitty",
+                    Posters::Sixel => "sixel",
+                    _ => "tct",
+                };
+                if let Some(outputs) = setup.outputs.as_mut() {
+                    outputs.sort_by_key(|output| match output.as_str() {
+                        output if output == preferred => 0,
+                        "tct" => 1,
+                        _ => 2,
                     });
-                    setup.step = match setup.outputs {
-                        Some(_) => Step::Video {
-                            at: 0,
-                            played: false,
-                        },
-                        None => Step::NoPlayer,
-                    };
                 }
+                // What would be chosen anyway is checked again at each start,
+                // so it follows the terminal.
+                let automatic = setup.detected.unwrap_or(Posters::Blocks);
+                self.config.ui.posters = Some(if chosen == automatic {
+                    Posters::Auto
+                } else {
+                    chosen
+                });
+                setup.step = Step::Layout;
+            }
+            Step::Layout => {
+                setup.step = match setup.outputs {
+                    Some(_) => Step::Video {
+                        at: 0,
+                        played: false,
+                    },
+                    None => Step::NoPlayer,
+                };
             }
             Step::Video { at, played: false } => {
                 let at = *at;
@@ -185,6 +207,36 @@ impl App {
                 };
             }
             Step::NoPlayer => return self.finish_setup(),
+        }
+        self.preview_answers();
+    }
+
+    fn picking(&self) -> bool {
+        matches!(
+            self.setup.as_ref().map(|setup| &setup.step),
+            Some(Step::Posters { .. } | Step::Layout)
+        )
+    }
+
+    /// Shows the next or previous choice without taking it.
+    fn browse(&mut self, forward: bool) {
+        let Some(setup) = self.setup.as_mut() else {
+            return;
+        };
+        match &mut setup.step {
+            Step::Posters { choices, at } => {
+                let by = if forward { 1 } else { choices.len() - 1 };
+                *at = (*at + by) % choices.len();
+            }
+            Step::Layout => {
+                let layout = &mut self.config.ui.layout;
+                *layout = if forward {
+                    layout.next()
+                } else {
+                    layout.next().next()
+                };
+            }
+            _ => return,
         }
         self.preview_answers();
     }

@@ -8,7 +8,7 @@ use std::path::Path;
 
 const IINA: &str = "/Applications/IINA.app/Contents/MacOS/iina-cli";
 /// Rows before the list of sources.
-const PLAYER_ROWS: usize = 9;
+const PLAYER_ROWS: usize = 10;
 
 fn on_off(value: bool) -> String {
     if value { "On" } else { "Off" }.to_string()
@@ -61,6 +61,7 @@ fn rows(app: &App) -> Vec<(&'static str, String)> {
         ),
         ("Autoplay next", on_off(player.autoplay_next)),
         ("Skip intro", on_off(player.skip_intro)),
+        ("Layout", app.config.ui.layout.name().to_string()),
         (
             "Posters",
             match app.config.ui.posters() {
@@ -157,6 +158,14 @@ impl App {
             5 => player.autoplay_next = !player.autoplay_next,
             6 => player.skip_intro = !player.skip_intro,
             7 => {
+                let layout = &mut self.config.ui.layout;
+                *layout = if forward {
+                    layout.next()
+                } else {
+                    layout.next().next()
+                };
+            }
+            8 => {
                 let mut order = vec![Posters::Auto, Posters::Blocks, Posters::Ascii, Posters::Off];
                 if self.config.ui.symbols == SymbolSet::Ascii {
                     order.retain(|posters| *posters != Posters::Blocks);
@@ -166,7 +175,7 @@ impl App {
                 let by = if forward { 1 } else { order.len() - 1 };
                 self.config.ui.posters = Some(order[(at + by) % order.len()]);
             }
-            8 => {}
+            9 => {}
             row => {
                 if let Some((_, enabled)) = self
                     .config

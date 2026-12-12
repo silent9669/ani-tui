@@ -47,7 +47,7 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
         }
         return;
     }
-    let (list_area, preview) = super::with_preview(body);
+    let (list_area, preview) = super::with_preview(app, body);
     let rows = visible
         .iter()
         .map(|title| {

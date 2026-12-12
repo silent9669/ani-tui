@@ -8,7 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### Added
 - Terminal setup on first start, or with `--setup` and from Settings: symbols, Nerd Font icons, color, poster style and in-terminal video.
-- ASCII art and text-only posters, and an ASCII-only interface for terminals without Unicode.
+- Poster styles: full image, half blocks, ASCII art or no image.
+- Three layouts (Split, Poster, Compact), picked in setup and switched with `p` or `F2`.
+- An ASCII-only interface for terminals without Unicode.
 
 ### Changed
 - Posters are centered, and the screens carry less text.

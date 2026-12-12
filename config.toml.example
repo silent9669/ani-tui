@@ -26,4 +26,5 @@ accent = "#e50914"
 # The rest is normally filled in by the terminal setup (ani-tui --setup).
 # posters = "auto"    # "auto", "kitty", "sixel", "iterm2", "blocks", "ascii" or "off"
 # symbols = "unicode" # "unicode", "nerd" or "ascii"
+# layout = "split"    # "split", "poster" or "compact"
 # truecolor = true

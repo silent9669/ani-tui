@@ -2,7 +2,7 @@
 
 use super::app::{App, Msg, Screen};
 use super::screens;
-use crate::config::{Config, PlayerMode, Posters, SymbolSet};
+use crate::config::{Config, LayoutStyle, PlayerMode, Posters, SymbolSet};
 use crate::db::{Database, WatchHistory};
 use crate::player::PlayerEvent;
 use crate::providers::{Anime, AnimeProvider, Episode, Language, ProviderRegistry, StreamInfo};
@@ -304,30 +304,28 @@ async fn setup_saves_what_the_user_saw() {
     press(&mut app, KeyCode::Char('y')).await; // symbols
     press(&mut app, KeyCode::Char('n')).await; // no Nerd Font
     press(&mut app, KeyCode::Char('y')).await; // colour
-                                               // Kitty draws with a placeholder character; no later choice may keep it.
+
+    // Kitty draws with a placeholder character; no other choice may keep it.
     let kitty = '\u{10eeee}';
     let text = screen_text(&mut app, 80, 24);
-    assert!(text.contains("(Kitty graphics)") && text.contains(kitty));
-    for _ in 0..3 {
-        press(&mut app, KeyCode::Char('n')).await;
-    }
+    assert!(text.contains("Full image (Kitty)") && text.contains(kitty));
+    press(&mut app, KeyCode::Right).await;
     let text = screen_text(&mut app, 80, 24);
-    assert!(text.contains("(half blocks)") && !text.contains(kitty));
-    let outputs = vec!["kitty".to_string(), "tct".to_string()];
-    app.start_setup(ProtocolType::Kitty, Some(outputs));
-    for answer in ['y', 'n', 'y'] {
-        press(&mut app, KeyCode::Char(answer)).await;
-    }
-    press(&mut app, KeyCode::Char('y')).await; // posters
+    assert!(text.contains("Half blocks") && !text.contains(kitty));
+    press(&mut app, KeyCode::Left).await;
+    press(&mut app, KeyCode::Enter).await;
+
+    assert!(screen_text(&mut app, 100, 30).contains("Layout: Split"));
+    press(&mut app, KeyCode::Right).await;
+    assert!(screen_text(&mut app, 100, 30).contains("Layout: Poster"));
+    press(&mut app, KeyCode::Enter).await;
 
     // A failed test video says why, on the setup screen.
     app.video_tested(Err("no such output".into()));
     assert!(screen_text(&mut app, 80, 24).contains("no such output"));
-    app.start_setup(
-        ProtocolType::Kitty,
-        Some(vec!["kitty".to_string(), "tct".to_string()]),
-    );
-    for answer in ['y', 'n', 'y', 'y'] {
+    let outputs = vec!["kitty".to_string(), "tct".to_string()];
+    app.start_setup(ProtocolType::Kitty, Some(outputs));
+    for answer in ['y', 'n', 'y', 'y', 'y'] {
         press(&mut app, KeyCode::Char(answer)).await;
     }
 
@@ -348,6 +346,7 @@ async fn setup_saves_what_the_user_saw() {
     assert_eq!(saved.ui.truecolor, Some(true));
     // What was detected is checked again next time rather than pinned.
     assert_eq!(saved.ui.posters, Some(Posters::Auto));
+    assert_eq!(saved.ui.layout, LayoutStyle::Poster);
     assert_eq!(saved.player.terminal_video.as_deref(), Some("tct"));
     assert_eq!(saved.player.mode, PlayerMode::Terminal);
 }
@@ -360,21 +359,25 @@ async fn a_plain_terminal_gets_ascii_only() {
     app.start_setup(ProtocolType::Halfblocks, None);
     press(&mut app, KeyCode::Char('n')).await; // symbols
     press(&mut app, KeyCode::Char('n')).await; // colour
-                                               // Three graphics protocols show nothing; half blocks are not offered.
-    for _ in 0..3 {
-        press(&mut app, KeyCode::Char('n')).await;
-    }
-    assert!(screen_text(&mut app, 80, 24).contains("(ASCII art)"));
-    press(&mut app, KeyCode::Char('y')).await;
+                                               // Text art is offered, not assumed; half blocks cannot be drawn here.
+    assert!(screen_text(&mut app, 80, 24).contains("Posters: No image"));
+    press(&mut app, KeyCode::Right).await;
+    assert!(screen_text(&mut app, 80, 24).contains("Posters: ASCII art"));
+    press(&mut app, KeyCode::Enter).await;
+    assert!(screen_text(&mut app, 80, 24).is_ascii());
+    press(&mut app, KeyCode::Enter).await; // layout
     assert!(screen_text(&mut app, 80, 24).contains("needs mpv"));
     press(&mut app, KeyCode::Enter).await;
 
     assert_eq!(app.screen, Screen::Show);
     assert_eq!(app.config.ui.posters, Some(Posters::Ascii));
-    for screen in [Screen::Home, Screen::Search, Screen::Show, Screen::Settings] {
-        app.screen = screen;
-        let text = screen_text(&mut app, 100, 30);
-        assert!(text.is_ascii(), "{text}");
+    for layout in LayoutStyle::ALL {
+        app.config.ui.layout = layout;
+        for screen in [Screen::Home, Screen::Search, Screen::Show, Screen::Settings] {
+            app.screen = screen;
+            let text = screen_text(&mut app, 100, 30);
+            assert!(text.is_ascii(), "{text}");
+        }
     }
     app.screen = Screen::Show;
     press(&mut app, KeyCode::Char('?')).await;
@@ -392,7 +395,7 @@ async fn setup_can_be_skipped_and_asked_for_again() {
     assert_eq!(app.config.ui.posters, None);
 
     app.screen = Screen::Settings;
-    for _ in 0..8 {
+    for _ in 0..9 {
         press(&mut app, KeyCode::Down).await;
     }
     press(&mut app, KeyCode::Enter).await;
@@ -400,14 +403,56 @@ async fn setup_can_be_skipped_and_asked_for_again() {
 }
 
 #[tokio::test]
+async fn text_art_is_never_picked_unasked() {
+    for detected in [ProtocolType::Halfblocks, ProtocolType::Sixel] {
+        let dir = scratch();
+        let mut app = app_at(&dir).await;
+        app.start_setup(detected, None);
+        // Accept whatever each step starts on.
+        for _ in 0..6 {
+            press(&mut app, KeyCode::Enter).await;
+        }
+        assert_eq!(app.config.ui.posters, Some(Posters::Auto));
+        assert_eq!(app.config.ui.layout, LayoutStyle::Split);
+    }
+}
+
+#[tokio::test]
+async fn layouts_can_be_switched_while_browsing() {
+    let dir = scratch();
+    let mut app = app_at(&dir).await;
+    type_text(&mut app, "frieren").await;
+    press(&mut app, KeyCode::Enter).await;
+    settle(&mut app).await;
+
+    // The column the preview's synopsis starts in, if there is a preview.
+    let preview = |app: &mut App| {
+        screen_text(app, 100, 30)
+            .lines()
+            .find_map(|line| line.find("An elf").map(|at| line[..at].chars().count()))
+    };
+    assert!(preview(&mut app).is_some_and(|column| column > 50));
+    press(&mut app, KeyCode::F(2)).await;
+    assert!(preview(&mut app).is_some_and(|column| column < 10));
+    press(&mut app, KeyCode::F(2)).await;
+    assert_eq!(preview(&mut app), None);
+    press(&mut app, KeyCode::F(2)).await;
+    let saved = Config::load_from(&dir.join("config.toml")).unwrap();
+    assert_eq!(saved.ui.layout, LayoutStyle::Split);
+}
+
+#[tokio::test]
 async fn every_screen_draws_at_any_size() {
     let dir = scratch();
     let mut app = app_at(&dir).await;
     open_frieren(&mut app).await;
-    for screen in [Screen::Home, Screen::Search, Screen::Show, Screen::Settings] {
-        app.screen = screen;
-        for (width, height) in [(1, 1), (20, 6), (60, 15), (200, 60)] {
-            screen_text(&mut app, width, height);
+    for layout in LayoutStyle::ALL {
+        app.config.ui.layout = layout;
+        for screen in [Screen::Home, Screen::Search, Screen::Show, Screen::Settings] {
+            app.screen = screen;
+            for (width, height) in [(1, 1), (20, 6), (60, 15), (200, 60)] {
+                screen_text(&mut app, width, height);
+            }
         }
     }
     app.screen = Screen::Show;
@@ -415,7 +460,7 @@ async fn every_screen_draws_at_any_size() {
     assert!(screen_text(&mut app, 100, 40).contains("Jump to episode"));
     press(&mut app, KeyCode::Esc).await;
     app.start_setup(ProtocolType::Kitty, Some(vec!["tct".to_string()]));
-    for answer in ['y', 'y', 'y', 'y'] {
+    for answer in ['y', 'y', 'y', 'y', 'y', 'y'] {
         for (width, height) in [(1, 1), (20, 6), (80, 24), (200, 60)] {
             screen_text(&mut app, width, height);
         }
