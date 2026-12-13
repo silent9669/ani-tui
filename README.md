@@ -1,7 +1,7 @@
 # ani-tui
 
 Stream anime from your terminal. Seven sources, one search, posters, and video
-that plays either in its own window or right inside the terminal.
+that plays in its own window, right inside the terminal, or on your phone.
 
 ![Version](https://img.shields.io/badge/version-5.1.0-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS-lightgrey.svg)
