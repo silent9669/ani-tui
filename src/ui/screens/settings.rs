@@ -76,7 +76,7 @@ fn rows(app: &App) -> Vec<(&'static str, String)> {
             }
             .to_string(),
         ),
-        ("Terminal setup", "Run".to_string()),
+        ("Run setup again", "Setup".to_string()),
     ];
     rows.extend(
         sources
@@ -88,13 +88,20 @@ fn rows(app: &App) -> Vec<(&'static str, String)> {
 
 pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
     super::draw_header(app, frame, header, Line::raw("Settings"));
-    let rows = rows(app)
+    let rows: Vec<(Line, String)> = rows(app)
         .into_iter()
         .map(|(label, value)| (Line::raw(label), value))
         .collect();
+    // The panel floats in the middle of the screen, with room for its widest
+    // row. When there are more rows than the screen is tall, it fills the body
+    // instead, so the list still scrolls.
+    let width = 54.min(body.width);
+    let height = body.height.min(rows.len() as u16 + 2);
     let area = Rect {
-        width: body.width.min(50),
-        ..body
+        x: body.x + (body.width - width) / 2,
+        y: body.y + (body.height - height) / 2,
+        width,
+        height,
     };
     // Sources are their own group.
     let gap = Some(PLAYER_ROWS - 1);

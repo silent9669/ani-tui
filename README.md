@@ -62,11 +62,16 @@ Press `p` (or `F2`) to cycle. Each suits a different window size.
 
 | Layout | Best for |
 | ------ | -------- |
-| **Split** | Default. Poster beside the details, episodes underneath |
-| **Poster** | A large poster on the left for wide windows |
+| **Split** | Default. Poster with its name and description on the left, details and episodes beside it |
+| **Poster** | A large poster column for wide windows |
 | **Wide** | Poster and details on top, episode list across the full width |
 | **Stacked** | One column, poster first — narrow terminals and split panes |
 | **Compact** | No posters at all, the most room for lists |
+
+The show screen centers its details under the header, the description sits
+under the poster with the name, and Settings floats its panel in the middle
+of the screen. Press `,` then `Run setup again` to redo the terminal questions
+any time.
 
 ## Themes
 

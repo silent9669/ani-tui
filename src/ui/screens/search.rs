@@ -62,22 +62,31 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
     super::list(app, frame, list_area, rows, app.search.selected);
 
     if let (Some(area), Some(title)) = (preview, visible.get(app.search.selected)) {
+        // The poster sits centered with its name and description under it,
+        // mirroring the show screen.
+        let described = synopsis_lines(app, title);
         let image_height = if app.covers.enabled() {
-            super::poster_height(area.width).min(area.height * 3 / 5)
+            super::poster_height(area.width).min(
+                area.height
+                    .saturating_sub(3 + (described.len() as u16).min(area.height / 3))
+                    .max(area.height * 3 / 5),
+            )
         } else {
             0
         };
         let [image, text] =
             Layout::vertical([Constraint::Length(image_height), Constraint::Min(0)]).areas(area);
         app.covers.render(frame, image, title.cover_url());
-        let mut lines = vec![
-            Line::default(),
-            Line::styled(title.name.clone(), app.theme.heading()).centered(),
-        ];
+        let mut lines = vec![Line::styled(title.name.clone(), app.theme.heading()).centered()];
         lines.extend(facts(app, title).map(Line::centered));
         lines.push(Line::default());
-        lines.extend(synopsis(app, title));
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), text);
+        lines.extend(described.into_iter().map(|line| Line::raw(line).centered()));
+        frame.render_widget(
+            Paragraph::new(lines)
+                .alignment(ratatui::layout::Alignment::Center)
+                .wrap(Wrap { trim: true }),
+            text,
+        );
     }
 }
 
@@ -107,18 +116,14 @@ pub(super) fn facts<'a>(app: &App, title: &Title) -> Option<Line<'a>> {
     (!facts.is_empty()).then(|| Line::raw(facts.join(&separator)))
 }
 
-pub(super) fn synopsis<'a>(app: &App, title: &Title) -> Vec<Line<'a>> {
+/// The description as plain lines, before alignment is decided by the caller.
+pub(super) fn synopsis_lines(app: &App, title: &Title) -> Vec<String> {
     let info = app.info.get(&title.name).and_then(Option::as_ref);
     let synopsis = info
         .and_then(|info| info.description.as_deref())
         .or_else(|| title.sources.iter().find_map(|a| a.synopsis.as_deref()));
     synopsis
-        .map(|synopsis| {
-            plain_text(synopsis)
-                .lines()
-                .map(|line| Line::raw(line.to_string()))
-                .collect()
-        })
+        .map(|synopsis| plain_text(synopsis).lines().map(str::to_string).collect())
         .unwrap_or_default()
 }
 

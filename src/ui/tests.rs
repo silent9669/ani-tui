@@ -500,7 +500,8 @@ async fn layouts_can_be_switched_while_browsing() {
     // Split, Poster, Wide, Stacked, then Compact, which has no preview.
     assert!(preview(&mut app).is_some_and(|column| column > 50));
     press(&mut app, KeyCode::F(2)).await;
-    assert!(preview(&mut app).is_some_and(|column| column < 10));
+    // The poster preview sits on the left half of the screen.
+    assert!(preview(&mut app).is_some_and(|column| column < 50));
     press(&mut app, KeyCode::F(2)).await;
     assert_eq!(app.config.ui.layout, LayoutStyle::Wide);
     press(&mut app, KeyCode::F(2)).await;
@@ -586,6 +587,21 @@ async fn the_show_name_is_written_under_its_poster() {
         assert!(
             !rows.is_empty(),
             "{layout:?} never wrote {name:?} below the header"
+        );
+
+        // The description sits somewhere below the name, in the poster column.
+        let described = rows.iter().any(|&y| {
+            (1..6).any(|below| {
+                let at = (y + below).min(33);
+                let row: String = (0..60u16)
+                    .map(|x| buffer[(x, at)].symbol().to_string())
+                    .collect();
+                row.contains("An elf")
+            })
+        });
+        assert!(
+            described,
+            "{layout:?} never wrote the description under the name"
         );
     }
 }

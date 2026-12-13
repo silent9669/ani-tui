@@ -1,9 +1,10 @@
-//! One show: its sources, playback choices and episodes.
+//! One show: its poster with the name and description under it, its sources,
+//! playback choices and episodes.
 
 use super::super::app::{App, Load};
 use crate::config::{Audio, LayoutStyle, PlayerMode, Quality, SubtitleLanguage};
 use ratatui::{
-    layout::{Constraint, Layout, Rect},
+    layout::{Alignment, Constraint, Layout, Rect},
     style::Modifier,
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph, Wrap},
@@ -20,11 +21,34 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
 
     let layout = app.config.ui.layout;
     let posters = app.covers.enabled() && body.width >= 60;
-    let [cover, caption, text, episodes] = areas(layout, body, posters);
-    app.covers.render(frame, cover, title.cover_url());
-    if layout != LayoutStyle::Compact {
-        draw_caption(app, frame, caption, &title.name);
+    let [cover, text, episodes] = areas(layout, body, posters);
+    let poster_text = poster_pane(app, cover, &title, layout != LayoutStyle::Compact);
+    app.covers
+        .render(frame, poster_text.picture, title.cover_url());
+    if poster_text.name.height > 0 {
+        frame.render_widget(
+            Paragraph::new(Line::styled(title.name.clone(), app.theme.title()))
+                .alignment(Alignment::Center)
+                .wrap(Wrap { trim: true }),
+            poster_text.name,
+        );
     }
+    if poster_text.description.height > 0 {
+        let description: Vec<Line> = wrapped_lines(
+            &super::search::synopsis_lines(app, &title),
+            poster_text.description.width,
+        )
+        .into_iter()
+        .map(|line| Line::raw(line).centered())
+        .collect();
+        frame.render_widget(
+            Paragraph::new(description)
+                .alignment(Alignment::Center)
+                .wrap(Wrap { trim: true }),
+            poster_text.description,
+        );
+    }
+
     let Some(show) = app.show.as_ref() else {
         return;
     };
@@ -82,40 +106,109 @@ pub fn draw(app: &mut App, frame: &mut Frame, header: Rect, body: Rect) {
         },
         dot = app.theme.symbols.dot,
     );
-    let mut lines: Vec<Line> = super::search::facts(app, &title).into_iter().collect();
-    lines.push(Line::default());
-    lines.push(Line::from(sources));
-    lines.push(subtitles);
-    lines.push(Line::raw(choices));
-    if layout != LayoutStyle::Compact {
-        lines.push(Line::default());
-        lines.extend(super::search::synopsis(app, &title));
+    let mut lines: Vec<Line> = Vec::new();
+    if let Some(facts) = super::search::facts(app, &title) {
+        lines.push(facts.centered());
     }
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), text);
+    lines.push(Line::default());
+    lines.push(Line::from(sources).centered());
+    lines.push(subtitles.centered());
+    lines.push(Line::raw(choices).centered());
+    frame.render_widget(
+        Paragraph::new(lines)
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true }),
+        text,
+    );
 
     draw_episodes(app, frame, episodes);
 }
 
-/// The show's name under its poster, where it is read as a caption.
-///
-/// A poster on its own says what a show looks like but not what it is called,
-/// so the name sits directly beneath it, set apart from the details beside it.
-fn draw_caption(app: &App, frame: &mut Frame, area: Rect, name: &str) {
-    if area.height == 0 || area.width == 0 {
-        return;
-    }
-    let caption = Rect {
-        height: area.height.min(2),
-        ..area
-    };
-    frame.render_widget(
-        Paragraph::new(Line::styled(name.to_string(), app.theme.title())).wrap(Wrap { trim: true }),
-        caption,
-    );
+/// The poster's own column: the picture, the name under it, and the show's
+/// description under the name. Everything a poster is read with is in one
+/// place, centered.
+struct PosterPane {
+    picture: Rect,
+    name: Rect,
+    description: Rect,
 }
 
-/// Where the poster, its caption, the details and the episodes go.
-fn areas(layout: LayoutStyle, body: Rect, posters: bool) -> [Rect; 4] {
+/// Splits the poster column, if there is one, into picture, name and
+/// description. Without posters the name and description stay in the details.
+fn poster_pane(
+    app: &App,
+    area: Rect,
+    title: &super::super::library::Title,
+    described: bool,
+) -> PosterPane {
+    if area.width == 0 || area.height == 0 {
+        return PosterPane {
+            picture: area,
+            name: Rect::default(),
+            description: Rect::default(),
+        };
+    }
+    // The description is wrapped to the column and bounded so a long synopsis
+    // never eats the picture.
+    let description = if described {
+        wrapped_lines(&super::search::synopsis_lines(app, title), area.width)
+    } else {
+        Vec::new()
+    };
+    let description = description.len() as u16;
+    let description = description.min(area.height / 3);
+    let captioned = 2 + description;
+    if area.height <= captioned {
+        // Not enough room for both captions: the picture keeps the pane.
+        return PosterPane {
+            picture: area,
+            name: Rect::default(),
+            description: Rect::default(),
+        };
+    }
+    let [picture, name, description] = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(2),
+        Constraint::Length(description),
+    ])
+    .areas(area);
+    PosterPane {
+        picture,
+        name,
+        description,
+    }
+}
+
+/// How the lines read once wrapped to `width` cells, as the paragraph will
+/// wrap them: the estimate is what decides how many rows to give it.
+fn wrapped_lines(lines: &[String], width: u16) -> Vec<String> {
+    let width = usize::from(width.max(1));
+    let mut wrapped = Vec::new();
+    for line in lines {
+        if line.chars().count() <= width {
+            wrapped.push(line.clone());
+            continue;
+        }
+        let mut row = String::new();
+        for word in line.split_whitespace() {
+            let added = row.chars().count() + word.chars().count() + 1;
+            if !row.is_empty() && added > width {
+                wrapped.push(std::mem::take(&mut row));
+            }
+            if !row.is_empty() {
+                row.push(' ');
+            }
+            row.push_str(word);
+        }
+        if !row.is_empty() {
+            wrapped.push(row);
+        }
+    }
+    wrapped
+}
+
+/// Where the poster with its caption, the details and the episodes go.
+fn areas(layout: LayoutStyle, body: Rect, posters: bool) -> [Rect; 3] {
     let beside = |area: Rect, width: u16| {
         let width = if posters { width } else { 0 };
         let [cover, _, rest] = Layout::horizontal([
@@ -126,58 +219,52 @@ fn areas(layout: LayoutStyle, body: Rect, posters: bool) -> [Rect; 4] {
         .areas(area);
         (cover, rest)
     };
-    let stacked = |area: Rect, top: u16| -> [Rect; 2] {
-        Layout::vertical([Constraint::Length(top), Constraint::Min(0)]).areas(area)
-    };
     let details = |height: u16| (height * 2 / 5).clamp(6, 14);
-    // The poster keeps the top of its column and the name goes underneath it,
-    // inside the same area, so the caption cannot fall into the episode list.
-    let captioned = |column: Rect| -> (Rect, Rect) {
-        if !posters || column.height < 8 || column.width == 0 {
-            return (column, Rect::default());
-        }
-        let [poster, name] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(column);
-        (poster, name)
-    };
     match layout {
+        // The poster keeps the whole height of its column: the picture above,
+        // the name and the description under it.
         LayoutStyle::Split => {
-            let [info, episodes] = stacked(body, details(body.height));
-            let (column, text) = beside(info, info.height * 4 / 3);
-            let (cover, caption) = captioned(column);
-            [cover, caption, text, episodes]
+            let [text, episodes] =
+                Layout::vertical([Constraint::Length(details(body.height)), Constraint::Min(0)])
+                    .areas(body);
+            let (cover, text) = beside(text, text.height * 4 / 3);
+            [cover, text, episodes]
         }
         LayoutStyle::Poster => {
             let width = (body.width * 2 / 5).min(body.height.saturating_mul(4) / 3);
-            let (column, rest) = beside(body, width);
-            let [text, episodes] = stacked(rest, details(rest.height));
-            let (cover, caption) = captioned(column);
-            [cover, caption, text, episodes]
+            let (cover, rest) = beside(body, width);
+            let [text, episodes] =
+                Layout::vertical([Constraint::Length(details(rest.height)), Constraint::Min(0)])
+                    .areas(rest);
+            [cover, text, episodes]
         }
         // A big poster and its details along the top, so the episode list
         // gets the whole width underneath.
         LayoutStyle::Wide => {
-            let [top, episodes] = stacked(body, details(body.height).max(12));
-            let (column, text) = beside(top, top.height * 4 / 3);
-            let (cover, caption) = captioned(column);
-            [cover, caption, text, episodes]
+            let [top, episodes] = Layout::vertical([
+                Constraint::Length(details(body.height).max(12)),
+                Constraint::Min(0),
+            ])
+            .areas(body);
+            let (cover, text) = beside(top, top.height * 4 / 3);
+            [cover, text, episodes]
         }
         // One column, poster first: for a narrow terminal or a small window.
         LayoutStyle::Stacked => {
-            let [top, episodes] = stacked(body, details(body.height).max(10));
-            let [column, name, text] = Layout::vertical([
+            let [top, episodes] = Layout::vertical([
+                Constraint::Length(details(body.height).max(10)),
                 Constraint::Min(0),
-                Constraint::Length(if posters { 2 } else { 0 }),
-                Constraint::Length(4),
             ])
-            .areas(top);
-            let (cover, caption) = captioned(column);
-            let caption = if caption.height > 0 { caption } else { name };
-            [cover, caption, text, episodes]
+            .areas(body);
+            let [cover, text] =
+                Layout::horizontal([Constraint::Fill(2), Constraint::Fill(3)]).areas(top);
+            [cover, text, episodes]
         }
+        // Text only panes, the most room for lists and episodes.
         LayoutStyle::Compact => {
-            let [text, episodes] = stacked(body, 4);
-            [Rect::default(), Rect::default(), text, episodes]
+            let [text, episodes] =
+                Layout::vertical([Constraint::Length(4), Constraint::Min(0)]).areas(body);
+            [Rect::default(), text, episodes]
         }
     }
 }
@@ -222,7 +309,9 @@ fn draw_episodes(app: &mut App, frame: &mut Frame, area: Rect) {
     match show.episodes.get(provider) {
         Some(Load::Failed(error)) => {
             frame.render_widget(
-                Paragraph::new(error.as_str()).wrap(Wrap { trim: true }),
+                Paragraph::new(error.as_str())
+                    .alignment(Alignment::Center)
+                    .wrap(Wrap { trim: true }),
                 inner,
             );
             return;
@@ -230,7 +319,8 @@ fn draw_episodes(app: &mut App, frame: &mut Frame, area: Rect) {
         Some(Load::Ready(_)) => {}
         _ => {
             frame.render_widget(
-                Line::raw(format!("{} Loading episodes", super::spinner(app))),
+                Line::raw(format!("{} Loading episodes", super::spinner(app)))
+                    .alignment(Alignment::Center),
                 inner,
             );
             return;
@@ -275,8 +365,13 @@ fn draw_episodes(app: &mut App, frame: &mut Frame, area: Rect) {
         if index == show.cursor {
             style = app.theme.selected().remove_modifier(Modifier::DIM);
         }
+        // The row is centred in the list, matching the details above it.
+        let spare = inner
+            .width
+            .saturating_sub(columns as u16 * cell)
+            .min(inner.width / 2);
         let position = Rect {
-            x: inner.x + (index % columns) as u16 * cell,
+            x: inner.x + spare + (index % columns) as u16 * cell,
             y: inner.y + (index / columns - first_row) as u16,
             width: cell - 1,
             height: 1,

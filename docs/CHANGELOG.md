@@ -25,8 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the show, each with its languages, and pick one directly — instead of
   cycling through them blind. The source bar also names each source's
   languages (`Broken EN  Viet VN`).
+- The show's description now sits under its poster, under the name, and every
+  pane centers what it draws: the details, the episode list, the search
+  preview, and the Settings panel, which floats in the middle of the screen.
 - The setup wizard says what it is (`ani-tui setup`) at the top of every
-  question.
+  question, and Settings has a `Run setup again` row.
 
 ### Changed
 - The Windows installer is one script now: `install.ps1`. The six legacy
