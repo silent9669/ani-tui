@@ -50,7 +50,9 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     if app.screen == Screen::Setup {
         return setup::draw(app, frame, area);
     }
-    let bottom = u16::from(app.playing.is_some());
+    // The player bar, and under it the page's address when it plays in a browser.
+    let page = app.playing.as_ref().and_then(|p| p.url.clone());
+    let bottom = u16::from(app.playing.is_some()) + u16::from(page.is_some());
     let body = Rect {
         y: area.y + 2,
         height: area.height.saturating_sub(2 + bottom),
@@ -64,16 +66,36 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
         Screen::Settings => settings::draw(app, frame, body),
         Screen::Setup => {}
     }
-    if bottom == 1 {
+    if bottom > 0 {
         player_bar(
             app,
             frame,
             Rect {
-                y: area.bottom() - 1,
+                y: area.bottom() - bottom,
                 height: 1,
                 ..area
             },
         );
+    }
+    if let Some(page) = page {
+        let row = Rect {
+            y: area.bottom() - 1,
+            height: 1,
+            ..area
+        };
+        frame
+            .buffer_mut()
+            .set_style(row, Style::new().bg(app.theme.surface));
+        let line = Line::from(vec![
+            Span::styled("   Open ", app.theme.muted()),
+            Span::styled(
+                page,
+                app.theme
+                    .accent()
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+            ),
+        ]);
+        frame.render_widget(line, row);
     }
     if app.up_next.is_some() {
         up_next(app, frame, area);
@@ -214,9 +236,10 @@ fn toast(app: &App, frame: &mut Frame, area: Rect) {
         usize::from(area.width.saturating_sub(8)).min(70),
     );
     let box_width = width(&message) + 4;
-    let y = area
-        .bottom()
-        .saturating_sub(3 + u16::from(app.playing.is_some()));
+    let y = area.bottom().saturating_sub(
+        3 + u16::from(app.playing.is_some())
+            + u16::from(app.playing.as_ref().is_some_and(|p| p.url.is_some())),
+    );
     let rect = Rect {
         x: area.right().saturating_sub(box_width + 2),
         y,

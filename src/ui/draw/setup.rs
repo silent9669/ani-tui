@@ -227,10 +227,13 @@ fn choices(app: &mut App, frame: &mut Frame, area: Rect, step: Step) {
             }
         }
         Step::Watch => {
-            let note = if cursor == 1 {
-                "The picture is drawn in this window, with a player bar under it. Space pauses, arrows seek, q stops."
-            } else {
-                "mpv opens its own window. ani-tui keeps track of where you stopped."
+            let remote = crate::player::web::over_ssh() || crate::player::web::in_ish();
+            let note = match cursor {
+                0 if remote => "mpv opens on the computer ani-tui runs on, not on this device.",
+                0 => "mpv opens its own window. ani-tui keeps track of where you stopped.",
+                1 if remote => "The picture comes here, but the sound plays on the computer ani-tui runs on.",
+                1 => "The picture is drawn in this window, with a player bar under it. Space pauses, arrows seek, q stops.",
+                _ => "Each episode opens a page with picture and sound on the device that opens it: a phone that reaches this computer over ssh or the same network, or this computer.",
             };
             paragraph(frame, side, note, theme.muted());
         }
@@ -327,6 +330,7 @@ fn done(app: &mut App, frame: &mut Frame, area: Rect) {
                 .terminal_video
                 .map_or("automatic", |v| v.label())
         ),
+        crate::config::PlayerMode::Browser => "In a browser".to_string(),
     };
     let rows = [
         ("Posters", config.ui.posters.label().to_string()),

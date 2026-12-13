@@ -278,6 +278,73 @@ async fn finishing_an_episode_counts_down_to_the_next() {
 }
 
 #[tokio::test]
+async fn a_browser_page_plays_the_episode_and_reports_back() {
+    let mut app = app_with(registry(true), |config| {
+        config.player.skip_intro = false;
+        config.player.mode = PlayerMode::Browser;
+        config.player.web_port = 0;
+    });
+    // Over ssh nothing is opened on this computer.
+    app.web_page = Some("already open".into());
+    app.start_search_with("frieren".into());
+    settle(&mut app).await;
+    key(&mut app, KeyCode::Enter);
+    settle(&mut app).await;
+    key(&mut app, KeyCode::Enter);
+    settle(&mut app).await;
+    let url = app
+        .playing
+        .as_ref()
+        .and_then(|p| p.url.clone())
+        .expect("a page");
+    assert!(render(&mut app, 120, 36).contains(&url));
+    let local = format!(
+        "http://127.0.0.1:{}",
+        url.split_once("//").unwrap().1.split_once(':').unwrap().1
+    );
+    let client = reqwest::Client::new();
+    let now: serde_json::Value = client
+        .get(format!("{local}/now"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(now["title"], "Frieren: Beyond Journey's End - Episode 1");
+    let job = now["id"].as_u64().unwrap();
+
+    let event =
+        |kind: &str| format!(r#"{{"id":{job},"kind":"{kind}","position":700,"duration":1400}}"#);
+    client
+        .post(format!("{local}/event"))
+        .body(event("progress"))
+        .send()
+        .await
+        .unwrap();
+    settle(&mut app).await;
+    assert_eq!(app.db.history(1).unwrap()[0].position, 700);
+    // The page's Next button.
+    client
+        .post(format!("{local}/event"))
+        .body(event("next"))
+        .send()
+        .await
+        .unwrap();
+    settle(&mut app).await;
+    assert_eq!(app.playing.as_ref().map(|p| p.episode), Some(2));
+    let now: serde_json::Value = client
+        .get(format!("{local}/now"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(now["title"].as_str().unwrap().ends_with("Episode 2"));
+}
+
+#[tokio::test]
 async fn home_shows_rows_and_the_focused_show() {
     let mut app = app();
     let anime = Anime::new("Alpha", "frieren", "Frieren: Beyond Journey's End");

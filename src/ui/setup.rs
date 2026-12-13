@@ -6,6 +6,7 @@ use crate::config::{
     Audio, Choice, PlayerMode, Posters, SubtitleLanguage, SymbolSet, TerminalVideo,
 };
 use crate::player::video::{self, Stats};
+use crate::player::web;
 use image::{DynamicImage, Rgb, RgbImage};
 use ratatui::crossterm::event::KeyCode;
 use ratatui::DefaultTerminal;
@@ -107,7 +108,11 @@ pub fn options(app: &App, step: Step) -> Vec<String> {
                 other => other.label().to_string(),
             })
             .collect(),
-        Step::Watch => vec!["In a window".into(), "In this terminal".into()],
+        Step::Watch => vec![
+            "In a window".into(),
+            "In this terminal".into(),
+            "In a browser or on a phone".into(),
+        ],
         Step::Video => TerminalVideo::ALL
             .iter()
             .map(|v| v.label().to_string())
@@ -164,7 +169,17 @@ impl App {
                 .iter()
                 .position(|p| *p == self.config.ui.posters)
                 .unwrap_or(0),
-            Step::Watch => usize::from(self.config.player.mode == PlayerMode::Terminal),
+            // From a phone, over ssh or inside iSH, only a browser has sound.
+            Step::Watch
+                if self.config.player.mode == PlayerMode::Window
+                    && (web::over_ssh() || web::in_ish()) =>
+            {
+                2
+            }
+            Step::Watch => PlayerMode::ALL
+                .iter()
+                .position(|m| *m == self.config.player.mode)
+                .unwrap_or(0),
             Step::Video => {
                 let current = self
                     .config
@@ -201,7 +216,7 @@ impl App {
             at.saturating_sub(1)
         };
         // The video test only matters for watching in the terminal.
-        if Step::ALL[next] == Step::Video && self.config.player.mode == PlayerMode::Window {
+        if Step::ALL[next] == Step::Video && self.config.player.mode != PlayerMode::Terminal {
             next = if forward { next + 1 } else { next - 1 };
         }
         self.setup_step(Step::ALL[next]);
@@ -251,13 +266,7 @@ impl App {
                 let cursor = setup.cursor;
                 match step {
                     Step::Posters => self.config.ui.posters = Posters::ALL[cursor],
-                    Step::Watch => {
-                        self.config.player.mode = if cursor == 1 {
-                            PlayerMode::Terminal
-                        } else {
-                            PlayerMode::Window
-                        }
-                    }
+                    Step::Watch => self.config.player.mode = PlayerMode::ALL[cursor],
                     Step::Video => {
                         self.video_test = true;
                         return;

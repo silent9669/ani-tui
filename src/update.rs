@@ -103,6 +103,8 @@ pub fn install(progress: bool) -> Result<String> {
 fn asset_name() -> &'static str {
     if cfg!(windows) {
         "windows-x86_64"
+    } else if cfg!(all(target_os = "linux", target_arch = "x86")) {
+        "linux-i686"
     } else if cfg!(target_os = "linux") {
         "linux-x86_64"
     } else {

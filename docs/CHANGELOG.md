@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.1.0] - 2026-12-13
+### Added
+- Watching on a phone or in a browser. A new **Browser** player serves a page
+  with the episode, its subtitles and its progress; open the printed link on a
+  phone connected over ssh (or on the same network), or let it open here. The
+  page resumes, skips openings, reports progress, and follows on to the next
+  episode. Streams pass through ani-tui, which adds the headers each source
+  needs; ASS and SRT subtitles are converted for the browser.
+- iPhone and iPad: a static 32-bit Linux build runs in iSH, the Alpine Linux
+  shell from the App Store, and plays episodes in Safari. Install with
+  `install-ish.sh`.
+- Over ssh or in iSH, the setup suggests the browser player, since a window or
+  the terminal player would play sound on the other computer.
+
+### Fixed
+- In-app updates on Windows and Linux looked for the wrong release file.
+
 ## [5.0.0] - 2026-12-13
 ### Changed
 - Rewritten from the ground up: interface, sources, player and setup.

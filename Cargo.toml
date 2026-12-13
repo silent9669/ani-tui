@@ -1,6 +1,6 @@
 [package]
 name = "ani-tui"
-version = "5.0.0"
+version = "5.1.0"
 edition = "2021"
 authors = ["silent9669 <dev@silent9669.com>"]
 description = "Netflix-inspired TUI for anime streaming"
@@ -19,7 +19,7 @@ ratatui-image = { version = "11", default-features = false, features = ["crosste
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 
 # HTTP client
-reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "charset", "http2", "system-proxy"] }
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
@@ -66,3 +66,8 @@ unicode-width = "0.2.3"
 opt-level = 3
 lto = true
 strip = true
+
+# The system TLS everywhere but static musl builds (iSH on iOS), which have
+# no OpenSSL to link and use rustls alone.
+[target.'cfg(not(target_env = "musl"))'.dependencies]
+reqwest = { version = "0.12", features = ["default-tls"] }

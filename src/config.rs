@@ -85,8 +85,10 @@ pub enum PlayerMode {
     Window,
     /// Video drawn inside this terminal.
     Terminal,
+    /// A page in a browser, on a phone or on this computer.
+    Browser,
 }
-choice!(PlayerMode { Window => "Window", Terminal => "Terminal" });
+choice!(PlayerMode { Window => "Window", Terminal => "Terminal", Browser => "Browser" });
 
 /// How video is drawn inside the terminal.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -214,6 +216,8 @@ pub struct PlayerConfig {
     pub subtitles: SubtitleLanguage,
     pub autoplay_next: bool,
     pub skip_intro: bool,
+    /// Port of the browser player; another is used when it is taken.
+    pub web_port: u16,
 }
 
 impl Default for PlayerConfig {
@@ -229,6 +233,7 @@ impl Default for PlayerConfig {
             subtitles: SubtitleLanguage::default(),
             autoplay_next: true,
             skip_intro: true,
+            web_port: 8789,
         }
     }
 }

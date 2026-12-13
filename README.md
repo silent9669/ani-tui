@@ -3,8 +3,8 @@
 Stream anime from your terminal. Seven sources, one search, posters, and video
 that plays either in its own window or right inside the terminal.
 
-![Version](https://img.shields.io/badge/version-5.0.0-blue.svg)
-![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg)
+![Version](https://img.shields.io/badge/version-5.1.0-blue.svg)
+![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS-lightgrey.svg)
 
 ## Install
 
@@ -28,7 +28,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "iwr -useb https://github
 curl -fsSL https://raw.githubusercontent.com/silent9669/ani-tui/master/packaging/linux/install.sh | bash
 ```
 
-`mpv` is required for playback: `brew install mpv`, `winget install shinchiro.mpv`,
+**iPhone and iPad** — in [iSH](https://ish.app), the Alpine Linux shell from the App Store:
+
+```sh
+apk add curl && curl -fsSL https://github.com/silent9669/ani-tui/releases/latest/download/install-ish.sh | sh
+```
+
+`mpv` is required for playback in a window or the terminal: `brew install mpv`, `winget install shinchiro.mpv`,
 or `sudo apt install mpv`.
 
 ## Use
@@ -61,10 +67,30 @@ Press `?` on any screen for the full list.
 | Any | `/` search · `,` settings · `L` log · `q` quit |
 | Home | arrows move · `Enter` open · `p` play · `f` My List · `x` remove from Continue Watching |
 | Search | type, `Enter` search · arrows move · `Tab` all / English / Vietnamese |
-| Show | `Enter` play episode · `p` play or resume · `s` source · `f` My List · `w` watched · `a` audio · `t` subtitles · `m` window or terminal · digits jump |
+| Show | `Enter` play episode · `p` play or resume · `s` source · `f` My List · `w` watched · `a` audio · `t` subtitles · `m` window, terminal or browser · digits jump |
 | Playing in the terminal | `Space` pause · `←` `→` 10 s · `PgUp` `PgDn` 1 min · `↑` `↓` volume · `s` subtitles · `a` audio · `n` next · `i` frame stats · `q` back |
 
 When an episode ends, the next one starts after a short countdown (`Enter` now, `Esc` cancels).
+
+## Watching on a phone or in a browser
+
+Choose **Browser** in the setup or Settings (or press `m` on a show). Each
+episode then opens a page with picture and sound on whatever device opens it,
+and ani-tui prints its address under the player bar. The page resumes where
+you stopped, skips openings, shows subtitles, reports progress back and moves
+on to the next episode; its **Next episode** button does the same.
+
+- **From a phone over ssh** (Rex, Blink, Termius…): run ani-tui on your
+  computer and open the printed link on the phone. The address is the one your
+  ssh session reached, so it works on the same Wi-Fi or over Tailscale.
+- **In iSH on the phone itself**: the link points at the phone, so it opens in
+  Safari. iOS pauses iSH in the background, which would stop the video: run
+  `cat /dev/location > /dev/null &` first and allow location access.
+- **On this computer**: the page opens in the default browser.
+
+The page is only reachable with the random part of its address, and only while
+ani-tui runs. macOS asks once whether ani-tui may accept incoming connections;
+allow it for other devices to reach the page.
 
 ## Video in the terminal
 

@@ -129,8 +129,38 @@ jobs:
         name: ani-tui-linux-x86_64
         path: target/release/ani-tui-linux-x86_64.tar.gz
 
+  # A static 32-bit build for iSH, the Alpine Linux shell on iOS.
+  build-linux-i686:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install Rust
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: i686-unknown-linux-musl
+
+    - name: Install zig and cargo-zigbuild
+      run: |
+        pip install ziglang==0.13.0.post1
+        cargo install cargo-zigbuild --locked --version 0.24.1
+
+    - name: Build
+      run: cargo zigbuild --locked --release --target i686-unknown-linux-musl
+
+    - name: Package
+      run: |
+        cd target/i686-unknown-linux-musl/release
+        tar -czf ani-tui-linux-i686.tar.gz ani-tui
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: ani-tui-linux-i686
+        path: target/i686-unknown-linux-musl/release/ani-tui-linux-i686.tar.gz
+
   release:
-    needs: [build-macos, build-windows, build-linux]
+    needs: [build-macos, build-windows, build-linux, build-linux-i686]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/')
     steps:
@@ -148,6 +178,7 @@ jobs:
           artifacts/**/*.zip
           artifacts/**/*.tar.gz
           packaging/windows/install.ps1
+          packaging/ios/install-ish.sh
         body: |
           ## Installation
           
@@ -171,6 +202,11 @@ jobs:
           ### Linux
           ```bash
           curl -fsSL https://raw.githubusercontent.com/silent9669/ani-tui/master/packaging/linux/install.sh | bash
+          ```
+
+          ### iPhone and iPad (iSH)
+          ```sh
+          apk add curl && curl -fsSL https://github.com/silent9669/ani-tui/releases/latest/download/install-ish.sh | sh
           ```
           
           ## What's New

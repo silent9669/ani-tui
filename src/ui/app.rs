@@ -9,6 +9,7 @@ use crate::anilist::{AniList, Info};
 use crate::config::{Config, PlayerMode, Posters};
 use crate::db::{self, Database, History};
 use crate::library::{self, normalize, Title};
+use crate::player::web::{self, WebEvent};
 use crate::player::{self, video, PlayRequest, PlayerEvent};
 use crate::providers::{Anime, Episode, Language, Registry};
 use anyhow::Result;
@@ -69,6 +70,10 @@ pub enum Msg {
     },
     Update(String),
     Installed(Result<String, String>),
+    Web {
+        job: u64,
+        event: WebEvent,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -257,6 +262,8 @@ pub struct Playing {
     /// Found a stream; the player is open.
     pub started: bool,
     pub cover: String,
+    /// The page playing it, when it plays in a browser.
+    pub url: Option<String>,
 }
 
 pub struct UpNext {
@@ -309,6 +316,10 @@ pub struct App {
     pub video_test: bool,
     pub wipe: bool,
     pub mpv: Option<player::MpvInfo>,
+    /// The browser player, started the first time it is needed.
+    web: Option<Arc<web::Server>>,
+    /// The page's address, while a page is open.
+    pub web_page: Option<String>,
     /// Ask the terminal what it can draw before the next frame.
     pub ask_terminal: bool,
 }
@@ -361,6 +372,8 @@ impl App {
             video_test: false,
             wipe: false,
             mpv: None,
+            web: None,
+            web_page: None,
             ask_terminal: true,
         };
         if app.screen == Screen::Setup {
@@ -838,6 +851,7 @@ impl App {
             terminal,
             started: false,
             cover: self.poster(&title.name, title.cover_url()),
+            url: None,
         });
         let work = Job {
             sources,
@@ -886,6 +900,9 @@ impl App {
             self.terminal_play = Some(resolved.request);
             return;
         }
+        if self.config.player.mode == PlayerMode::Browser {
+            return self.play_in_browser(job, resolved.request);
+        }
         let tx = self.tx.clone();
         tokio::task::spawn_blocking(move || {
             let events = tx.clone();
@@ -898,6 +915,58 @@ impl App {
                 });
             }
         });
+    }
+
+    /// Hands the episode to the browser page, starting its server once.
+    fn play_in_browser(&mut self, job: u64, request: PlayRequest) {
+        if self.web.is_none() {
+            let tx = self.tx.clone();
+            match web::Server::start(self.config.player.web_port, move |job, event| {
+                let _ = tx.send(Msg::Web { job, event });
+            }) {
+                Ok(server) => self.web = Some(server),
+                Err(error) => {
+                    self.playing = None;
+                    return self.error(format!("{error:#}"));
+                }
+            }
+        }
+        let Some(server) = self.web.as_ref() else {
+            return;
+        };
+        server.play(job, request);
+        let url = server.url(&web::host());
+        // A page left open picks the episode up by itself; otherwise open
+        // one here, unless the viewer is on another device.
+        if self.web_page.is_none() && !web::over_ssh() && !web::in_ish() {
+            web::open_here(&url);
+        }
+        self.web_page = Some(url.clone());
+        if let Some(playing) = self.playing.as_mut() {
+            playing.url = Some(url);
+        }
+    }
+
+    fn on_web(&mut self, job: u64, event: WebEvent) {
+        match event {
+            WebEvent::Progress { position, duration } => {
+                self.on_player(job, PlayerEvent::Progress { position, duration })
+            }
+            WebEvent::Ended => self.on_player(job, PlayerEvent::Closed { finished: true }),
+            WebEvent::Closed => {
+                if let Some(server) = &self.web {
+                    server.stop(job);
+                }
+                self.web_page = None;
+                self.on_player(job, PlayerEvent::Closed { finished: false });
+            }
+            WebEvent::Next => {
+                if self.playing.as_ref().is_some_and(|p| p.job == job) {
+                    self.finish_playing(false);
+                    self.play_next(false);
+                }
+            }
+        }
     }
 
     /// Plays in the terminal; returns once playback ends.
@@ -1262,6 +1331,7 @@ impl App {
                 }
             }
             Msg::Player { job, event } => self.on_player(job, event),
+            Msg::Web { job, event } => self.on_web(job, event),
             Msg::Update(version) => self.update = Some(version),
             Msg::Installed(result) => match result {
                 Ok(version) => {

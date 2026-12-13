@@ -5,6 +5,7 @@
 
 pub mod ipc;
 pub mod video;
+pub mod web;
 
 use crate::config::{Audio, PlayerConfig, Quality, SubtitleLanguage};
 use crate::providers::StreamInfo;

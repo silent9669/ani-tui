@@ -52,10 +52,14 @@ if ! command -v mpv >/dev/null 2>&1; then
 fi
 
 ARCH="$(uname -m)"
-if [ "$ARCH" != "x86_64" ]; then
-    printf 'Unsupported Linux architecture for prebuilt binary: %s\n' "$ARCH" >&2
-    exit 1
-fi
+case "$ARCH" in
+    x86_64) ASSET="ani-tui-linux-x86_64.tar.gz" ;;
+    i386|i686) ASSET="ani-tui-linux-i686.tar.gz" ;;
+    *)
+        printf 'Unsupported Linux architecture for prebuilt binary: %s\n' "$ARCH" >&2
+        exit 1
+        ;;
+esac
 
 LATEST_RELEASE="$(curl --fail --silent --location "https://api.github.com/repos/${REPO}/releases/latest" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')"
 if [ -z "$LATEST_RELEASE" ]; then
@@ -63,7 +67,6 @@ if [ -z "$LATEST_RELEASE" ]; then
     exit 1
 fi
 
-ASSET="ani-tui-linux-x86_64.tar.gz"
 ARCHIVE_PATH="${TEMP_DIR}/${ASSET}"
 download "https://github.com/${REPO}/releases/download/${LATEST_RELEASE}/${ASSET}" "$ARCHIVE_PATH"
 

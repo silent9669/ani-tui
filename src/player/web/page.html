@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#141414">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>ani-tui</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #141414; color: #e5e5e5; font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; padding: max(12px, env(safe-area-inset-top)) 16px 12px; }
+  .logo { color: #e50914; font-weight: 800; letter-spacing: .5px; }
+  main { max-width: 1200px; margin: 0 auto; }
+  .screen { position: relative; background: #000; aspect-ratio: 16 / 9; width: 100%; }
+  video { position: absolute; inset: 0; width: 100%; height: 100%; background: #000; }
+  .idle { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #808080; text-align: center; padding: 24px; }
+  .info { padding: 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; justify-content: space-between; }
+  h1 { margin: 0; font-size: 20px; font-weight: 700; color: #fff; }
+  button { background: #fff; color: #000; border: 0; border-radius: 4px; padding: 10px 18px; font: inherit; font-weight: 700; cursor: pointer; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header><span class="logo">ANI-TUI</span></header>
+<main>
+  <div class="screen">
+    <video id="video" controls playsinline preload="auto"></video>
+    <div class="idle" id="idle">Choose an episode in ani-tui</div>
+  </div>
+  <div class="info">
+    <h1 id="title"></h1>
+    <button id="next" hidden>Next episode</button>
+  </div>
+</main>
+<script>
+const base = location.pathname.replace(/\/$/, "");
+const video = document.getElementById("video");
+const idle = document.getElementById("idle");
+const title = document.getElementById("title");
+const nextButton = document.getElementById("next");
+let current = null;
+let hls = null;
+let lastReport = 0;
+let skipped = new Set();
+
+function report(kind) {
+  if (!current) return;
+  const body = JSON.stringify({ id: current.id, kind, position: video.currentTime || 0, duration: video.duration || 0 });
+  if (!navigator.sendBeacon || !navigator.sendBeacon(base + "/event", body)) {
+    fetch(base + "/event", { method: "POST", body, keepalive: true }).catch(() => {});
+  }
+}
+
+function nativeHls() {
+  return video.canPlayType("application/vnd.apple.mpegurl") !== "";
+}
+
+function withHlsJs(then) {
+  if (window.Hls) return then();
+  const script = document.createElement("script");
+  script.src = "https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js";
+  script.onload = then;
+  script.onerror = () => { idle.hidden = false; idle.textContent = "This browser cannot play the stream. Try Safari or Chrome."; };
+  document.head.appendChild(script);
+}
+
+function load(episode) {
+  current = episode;
+  skipped = new Set();
+  title.textContent = episode.title;
+  document.title = episode.title;
+  idle.hidden = true;
+  nextButton.hidden = false;
+  if (hls) { hls.destroy(); hls = null; }
+  video.querySelectorAll("track").forEach((track) => track.remove());
+  episode.subtitles.forEach((subtitle, index) => {
+    const track = document.createElement("track");
+    Object.assign(track, { kind: "subtitles", label: subtitle.label, srclang: subtitle.lang, src: subtitle.src, default: index === 0 });
+    video.appendChild(track);
+    // Safari ignores `default` on tracks added by script.
+    track.track.mode = index === 0 ? "showing" : "disabled";
+  });
+  video.addEventListener("loadedmetadata", () => {
+    if (episode.start > 0) video.currentTime = episode.start;
+    video.play().catch(() => {});
+  }, { once: true });
+  if (episode.hls && !nativeHls()) {
+    withHlsJs(() => {
+      hls = new Hls();
+      hls.loadSource(episode.video);
+      hls.attachMedia(video);
+    });
+  } else {
+    video.src = episode.video;
+  }
+}
+
+video.addEventListener("timeupdate", () => {
+  // Openings and endings are skipped once each, as in the other players.
+  const time = video.currentTime;
+  const index = current ? current.skips.findIndex(([start, end]) => time >= start && time < end - 1) : -1;
+  if (index >= 0 && !skipped.has(index)) {
+    skipped.add(index);
+    video.currentTime = current.skips[index][1];
+  }
+  if (Date.now() - lastReport > 5000) {
+    lastReport = Date.now();
+    report("progress");
+  }
+});
+video.addEventListener("pause", () => report("progress"));
+video.addEventListener("ended", () => report("ended"));
+nextButton.addEventListener("click", () => report("next"));
+window.addEventListener("pagehide", () => report("closed"));
+
+async function poll() {
+  try {
+    const response = await fetch(base + "/now", { cache: "no-store" });
+    const episode = response.ok ? await response.json() : null;
+    if (episode && (!current || episode.id !== current.id)) load(episode);
+    if (!episode && current && video.ended) { current = null; idle.hidden = false; nextButton.hidden = true; }
+  } catch (_) {}
+  setTimeout(poll, 2000);
+}
+poll();
+</script>
+</body>
+</html>

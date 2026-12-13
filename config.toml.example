@@ -13,7 +13,7 @@ kkphim = true    # Vietnamese
 vsmov = true     # Vietnamese
 
 [player]
-mode = "window"            # "window" or "terminal" (video inside the terminal)
+mode = "window"            # "window", "terminal" (video inside the terminal) or "browser" (a page, e.g. on a phone)
 # command = "mpv"          # or "/Applications/IINA.app/Contents/MacOS/iina-cli" (window only)
 # terminal_video = "kitty" # "kitty", "sixel", "iterm2" or "blocks"; unset follows the posters
 video_quality = "balanced" # "smooth" (640px), "balanced" (960px), "sharp" (1280px) or "native"
@@ -23,6 +23,7 @@ audio = "ja"               # "ja", "en" or "vi"
 subtitles = "en"           # "en" or "vi"
 autoplay_next = true
 skip_intro = true
+web_port = 8789            # the browser player's port; another is used when it is taken
 
 [ui]
 theme = "crimson"          # "crimson", "ocean", "forest", "amber", "violet" or "mono"

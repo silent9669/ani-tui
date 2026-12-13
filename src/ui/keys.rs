@@ -150,7 +150,7 @@ const SHOW: &[Binding] = &[
     bind(
         &[Char('m')],
         "m",
-        "Watch in a window or in the terminal",
+        "Watch in a window, the terminal or a browser",
         Action::PlayerMode,
     ),
     bind(&[PageUp, Home], "PgUp", "Earlier episodes", Action::PageUp),
@@ -460,6 +460,7 @@ impl App {
                 let label = match self.config.player.mode {
                     PlayerMode::Window => "Watching in a window",
                     PlayerMode::Terminal => "Watching in the terminal",
+                    PlayerMode::Browser => "Watching in a browser",
                 };
                 self.save_config();
                 self.notify(label);
