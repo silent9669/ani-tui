@@ -44,6 +44,9 @@ let current = null;
 let hls = null;
 let lastReport = 0;
 let skipped = new Set();
+// An episode is tried at most twice: hls.js, then the browser's own HLS.
+let triedJs = false;
+let triedNative = false;
 
 function report(kind) {
   if (!current) return;
@@ -53,27 +56,102 @@ function report(kind) {
   }
 }
 
+// Browsers answer "maybe" for HLS even when they cannot play a playlist:
+// Chrome and Edge do, and then fail with a silent black screen. So this only
+// means the browser *may* have its own HLS, which is true on iOS.
 function nativeHls() {
   return video.canPlayType("application/vnd.apple.mpegurl") !== "";
 }
 
-function withHlsJs(then) {
+function mediaSource() {
+  return window.MediaSource || window.ManagedMediaSource;
+}
+
+// Drops whatever is playing, hls.js included, before a new source is set.
+function stop() {
+  if (hls) { hls.destroy(); hls = null; }
+  video.onerror = null;
+  video.onloadedmetadata = null;
+  video.removeAttribute("src");
+  video.load();
+}
+
+function message(text) {
+  stop();
+  idle.hidden = false;
+  idle.textContent = text;
+}
+
+// Not a `{ once: true }` listener: a failure and a retry would stack handlers
+// that seek and play over the episode that is loading now.
+function oncePlayable(episode) {
+  video.onloadedmetadata = () => {
+    if (current !== episode) return;
+    if (episode.start > 0) video.currentTime = episode.start;
+    video.play().catch(() => {});
+  };
+}
+
+function withHlsJs(then, failed) {
   if (window.Hls) return then();
   const script = document.createElement("script");
   script.src = "https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js";
   script.onload = then;
-  script.onerror = () => { idle.hidden = false; idle.textContent = "This browser cannot play the stream. Try Safari or Chrome."; };
+  script.onerror = () => { script.remove(); failed(); };
   document.head.appendChild(script);
+}
+
+// The browser plays the playlist itself, as Safari does on a phone.
+function playNative(episode) {
+  triedNative = true;
+  stop();
+  oncePlayable(episode);
+  video.onerror = () => {
+    if (current !== episode) return;
+    // A browser that claims HLS but cannot play it still has hls.js to try.
+    if (episode.hls && !triedJs && mediaSource()) return playJs(episode);
+    message("The stream did not play here. Try another episode or source.");
+  };
+  video.src = episode.video;
+}
+
+function playJs(episode) {
+  triedJs = true;
+  // A script that will not load answers to the episode that asked for it: by
+  // then the viewer may be on another one, and native may have had its try
+  // already, which would start the same fallback over again.
+  const unsupported = () => {
+    if (current !== episode) return;
+    if (!triedNative && nativeHls()) return playNative(episode);
+    message("This browser cannot play the stream. Try Safari or Chrome.");
+  };
+  withHlsJs(() => {
+    if (current !== episode) return;
+    if (!window.Hls || !Hls.isSupported()) return unsupported();
+    stop();
+    oncePlayable(episode);
+    const player = hls = new Hls();
+    player.on(Hls.Events.ERROR, (_event, data) => {
+      if (!data.fatal || hls !== player) return;
+      // A blocked CDN or a playlist hls.js cannot use: give the browser one try.
+      if (!triedNative && nativeHls()) playNative(episode);
+      else message("The stream did not play here. Try another episode or source.");
+    });
+    player.loadSource(episode.video);
+    player.attachMedia(video);
+  }, unsupported);
 }
 
 function load(episode) {
   current = episode;
+  triedJs = false;
+  triedNative = false;
   skipped = new Set();
   title.textContent = episode.title;
   document.title = episode.title;
   idle.hidden = true;
   nextButton.hidden = false;
-  if (hls) { hls.destroy(); hls = null; }
+  stop();
   video.querySelectorAll("track").forEach((track) => track.remove());
   episode.subtitles.forEach((subtitle, index) => {
     const track = document.createElement("track");
@@ -82,19 +160,15 @@ function load(episode) {
     // Safari ignores `default` on tracks added by script.
     track.track.mode = index === 0 ? "showing" : "disabled";
   });
-  video.addEventListener("loadedmetadata", () => {
-    if (episode.start > 0) video.currentTime = episode.start;
-    video.play().catch(() => {});
-  }, { once: true });
-  if (episode.hls && !nativeHls()) {
-    withHlsJs(() => {
-      hls = new Hls();
-      hls.loadSource(episode.video);
-      hls.attachMedia(video);
-    });
-  } else {
-    video.src = episode.video;
-  }
+  // hls.js first wherever it can attach: Chrome, Edge, Brave and Firefox all
+  // claim HLS support but play a black screen without it.
+  if (!episode.hls) return playNative(episode);
+  if (window.MediaSource) return playJs(episode);
+  // iOS Safari and iSH have no MediaSource but play HLS themselves, so the
+  // stream stays untouched on a phone.
+  if (nativeHls()) return playNative(episode);
+  if (window.ManagedMediaSource) return playJs(episode);
+  message("This browser cannot play the stream. Try Safari or Chrome.");
 }
 
 video.addEventListener("timeupdate", () => {
