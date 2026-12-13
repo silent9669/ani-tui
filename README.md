@@ -6,6 +6,19 @@ that plays either in its own window or right inside the terminal.
 ![Version](https://img.shields.io/badge/version-5.1.0-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS-lightgrey.svg)
 
+![Home: the show you are on, with rows of posters](docs/screenshots/home.jpg)
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/search.jpg" alt="Search across every source" /><br /><sub>Search across every source</sub></td>
+    <td width="50%"><img src="docs/screenshots/show.jpg" alt="A show with its episodes" /><br /><sub>A show and its episodes</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/play.jpg" alt="Video playing inside the terminal" /><br /><sub>Video inside the terminal</sub></td>
+    <td width="50%"><img src="docs/screenshots/browser.jpg" alt="The browser player, for phones" /><br /><sub>The browser player, for phones</sub></td>
+  </tr>
+</table>
+
 ## Install
 
 **macOS**
