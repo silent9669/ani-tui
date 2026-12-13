@@ -1,8 +1,12 @@
+pub mod anilist;
+pub mod color;
 pub mod config;
 pub mod db;
-pub mod metadata;
+pub mod library;
+pub mod net;
+pub mod paths;
 pub mod player;
 pub mod providers;
-pub mod skip_times;
+pub mod skip;
 pub mod ui;
 pub mod update;

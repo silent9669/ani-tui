@@ -1,12 +1,15 @@
+//! Settings, saved as TOML. Files written by older versions still load:
+//! renamed values are read under their old names and unknown keys are
+//! ignored.
+
 use anyhow::{Context, Result};
-use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct Config {
     #[serde(default)]
-    pub sources: SourcesConfig,
+    pub sources: Sources,
     #[serde(default)]
     pub player: PlayerConfig,
     #[serde(default)]
@@ -15,7 +18,7 @@ pub struct Config {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
-pub struct SourcesConfig {
+pub struct Sources {
     pub miruro: bool,
     pub hianime: bool,
     pub anizone: bool,
@@ -25,7 +28,7 @@ pub struct SourcesConfig {
     pub vsmov: bool,
 }
 
-impl Default for SourcesConfig {
+impl Default for Sources {
     fn default() -> Self {
         Self {
             miruro: true,
@@ -39,7 +42,7 @@ impl Default for SourcesConfig {
     }
 }
 
-impl SourcesConfig {
+impl Sources {
     pub fn entries(&mut self) -> [(&'static str, &mut bool); 7] {
         [
             ("Miruro", &mut self.miruro),
@@ -53,6 +56,27 @@ impl SourcesConfig {
     }
 }
 
+/// Settings that cycle through a fixed list of values.
+pub trait Choice: Copy + PartialEq + 'static {
+    const ALL: &'static [Self];
+    fn label(self) -> &'static str;
+    fn next(self) -> Self {
+        let at = Self::ALL.iter().position(|v| *v == self).unwrap_or(0);
+        Self::ALL[(at + 1) % Self::ALL.len()]
+    }
+}
+
+macro_rules! choice {
+    ($name:ident { $($variant:ident => $label:literal),+ $(,)? }) => {
+        impl Choice for $name {
+            const ALL: &'static [Self] = &[$(Self::$variant),+];
+            fn label(self) -> &'static str {
+                match self { $(Self::$variant => $label),+ }
+            }
+        }
+    };
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum PlayerMode {
@@ -62,6 +86,55 @@ pub enum PlayerMode {
     /// Video drawn inside this terminal.
     Terminal,
 }
+choice!(PlayerMode { Window => "Window", Terminal => "Terminal" });
+
+/// How video is drawn inside the terminal.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase", from = "String")]
+pub enum TerminalVideo {
+    Kitty,
+    Sixel,
+    Iterm2,
+    /// Coloured half blocks: works in any terminal.
+    Blocks,
+}
+choice!(TerminalVideo { Kitty => "Kitty graphics", Sixel => "Sixel", Iterm2 => "iTerm2 images", Blocks => "Text blocks" });
+
+/// Older files say "tct", mpv's name for text output.
+impl From<String> for TerminalVideo {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "kitty" => Self::Kitty,
+            "sixel" => Self::Sixel,
+            "iterm2" => Self::Iterm2,
+            _ => Self::Blocks,
+        }
+    }
+}
+
+/// The largest picture sent to the terminal. Bigger is sharper and costs
+/// frame rate on terminals that draw slowly.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoQuality {
+    Smooth,
+    #[default]
+    Balanced,
+    Sharp,
+    Native,
+}
+choice!(VideoQuality { Smooth => "Smooth (640px)", Balanced => "Balanced (960px)", Sharp => "Sharp (1280px)", Native => "Native" });
+
+impl VideoQuality {
+    pub fn max_width(self) -> u32 {
+        match self {
+            Self::Smooth => 640,
+            Self::Balanced => 960,
+            Self::Sharp => 1280,
+            Self::Native => 3840,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "lowercase", from = "String")]
@@ -70,9 +143,9 @@ pub enum Quality {
     Best,
     Low,
 }
+choice!(Quality { Best => "Best", Low => "Data saver" });
 
-/// Older example files suggested values such as "1080p", which must not stop
-/// the app from starting.
+/// Older example files suggested values such as "1080p".
 impl From<String> for Quality {
     fn from(value: String) -> Self {
         if value == "low" {
@@ -93,6 +166,17 @@ pub enum Audio {
     #[serde(rename = "vi")]
     Vietnamese,
 }
+choice!(Audio { Japanese => "Japanese", English => "English dub", Vietnamese => "Vietnamese dub" });
+
+impl Audio {
+    pub fn label_short(self) -> &'static str {
+        match self {
+            Self::Japanese => "JA audio",
+            Self::English => "EN dub",
+            Self::Vietnamese => "VI dub",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
 pub enum SubtitleLanguage {
@@ -102,6 +186,16 @@ pub enum SubtitleLanguage {
     #[serde(rename = "vi")]
     Vietnamese,
 }
+choice!(SubtitleLanguage { English => "English", Vietnamese => "Vietnamese" });
+
+impl SubtitleLanguage {
+    pub fn label_short(self) -> &'static str {
+        match self {
+            Self::English => "EN subtitles",
+            Self::Vietnamese => "VI subtitles",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -109,8 +203,12 @@ pub struct PlayerConfig {
     pub mode: PlayerMode,
     /// Player executable, e.g. "mpv" or "/Applications/IINA.app/Contents/MacOS/iina-cli".
     pub command: Option<String>,
-    /// mpv `--vo` for playing inside the terminal, chosen during setup.
-    pub terminal_video: Option<String>,
+    /// How video is drawn in the terminal; unset follows the poster style.
+    pub terminal_video: Option<TerminalVideo>,
+    pub video_quality: VideoQuality,
+    /// Compress Kitty frames. Every Kitty-protocol terminal tested reads
+    /// them; the setup turns it off if the test picture stays blank.
+    pub kitty_compress: bool,
     pub quality: Quality,
     pub audio: Audio,
     pub subtitles: SubtitleLanguage,
@@ -124,6 +222,8 @@ impl Default for PlayerConfig {
             mode: PlayerMode::default(),
             command: None,
             terminal_video: None,
+            video_quality: VideoQuality::default(),
+            kitty_compress: true,
             quality: Quality::default(),
             audio: Audio::default(),
             subtitles: SubtitleLanguage::default(),
@@ -145,10 +245,30 @@ pub enum Posters {
     Iterm2,
     /// Coloured half blocks.
     Blocks,
-    /// Text art.
-    Ascii,
     /// Text only.
     Off,
+    /// Text art, no longer offered; read as blocks.
+    Ascii,
+}
+impl Choice for Posters {
+    const ALL: &'static [Self] = &[
+        Self::Auto,
+        Self::Kitty,
+        Self::Sixel,
+        Self::Iterm2,
+        Self::Blocks,
+        Self::Off,
+    ];
+    fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Automatic",
+            Self::Kitty => "Kitty graphics",
+            Self::Sixel => "Sixel",
+            Self::Iterm2 => "iTerm2 images",
+            Self::Blocks | Self::Ascii => "Text blocks",
+            Self::Off => "Off",
+        }
+    }
 }
 
 /// Which characters the interface draws with.
@@ -161,170 +281,98 @@ pub enum SymbolSet {
     Nerd,
     Ascii,
 }
+choice!(SymbolSet { Unicode => "Unicode", Nerd => "Nerd Font", Ascii => "ASCII" });
 
-/// Where lists, posters and episodes go.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum LayoutStyle {
-    /// Lists with the poster beside them.
-    #[default]
-    Split,
-    /// A large poster on the left.
-    Poster,
-    /// Poster and details on top, episodes across the full width below.
-    Wide,
-    /// Everything in one column, for narrow terminals.
-    Stacked,
-    /// Text only panes, the most room for lists and episodes.
-    Compact,
-}
-
-impl LayoutStyle {
-    pub const ALL: [Self; 5] = [
-        Self::Split,
-        Self::Poster,
-        Self::Wide,
-        Self::Stacked,
-        Self::Compact,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Split => "Split",
-            Self::Poster => "Poster",
-            Self::Wide => "Wide",
-            Self::Stacked => "Stacked",
-            Self::Compact => "Compact",
-        }
-    }
-
-    pub fn next(self) -> Self {
-        Self::ALL[(self as usize + 1) % Self::ALL.len()]
-    }
-}
-
-/// The colour of the interface. `accent` overrides the hue when set.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemePreset {
-    /// The Netflix red the interface started with.
     #[default]
     Crimson,
-    /// Cool blue, easier on the eyes in a dark room.
     Ocean,
-    /// Green, for terminals on a light background.
     Forest,
-    /// Amber, for low-contrast displays.
     Amber,
-    /// Greys only, for monochrome or colour-blind terminals.
+    Violet,
     Mono,
 }
+choice!(ThemePreset { Crimson => "Crimson", Ocean => "Ocean", Forest => "Forest", Amber => "Amber", Violet => "Violet", Mono => "Mono" });
 
 impl ThemePreset {
-    pub const ALL: [Self; 5] = [
-        Self::Crimson,
-        Self::Ocean,
-        Self::Forest,
-        Self::Amber,
-        Self::Mono,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Crimson => "Crimson",
-            Self::Ocean => "Ocean",
-            Self::Forest => "Forest",
-            Self::Amber => "Amber",
-            Self::Mono => "Mono",
-        }
-    }
-
-    /// The accent colour, which `accent` replaces when it is set.
     pub fn accent(self) -> &'static str {
         match self {
             Self::Crimson => "#e50914",
             Self::Ocean => "#2e86de",
             Self::Forest => "#27ae60",
-            Self::Amber => "#e67e22",
-            Self::Mono => "#9e9e9e",
+            Self::Amber => "#f39c12",
+            Self::Violet => "#8e44ad",
+            Self::Mono => "#bdbdbd",
         }
-    }
-
-    pub fn next(self) -> Self {
-        Self::ALL[(self as usize + 1) % Self::ALL.len()]
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct UiConfig {
-    /// Older files turn posters off with this; `posters` wins when present.
-    pub images: bool,
-    /// The colour scheme. `accent` overrides its hue when set.
     pub theme: ThemePreset,
-    /// An explicit colour, which wins over the theme when not empty.
+    /// An explicit `#rrggbb` that wins over the theme when not empty.
     pub accent: String,
-    /// False until the terminal setup has been finished or skipped.
+    /// False until the setup has been finished or skipped.
     pub setup_done: bool,
-    pub posters: Option<Posters>,
+    pub posters: Posters,
+    /// Older files turn posters off with this.
+    #[serde(skip_serializing)]
+    pub images: Option<bool>,
     pub symbols: SymbolSet,
-    pub layout: LayoutStyle,
     /// Unset means guess from the environment.
     pub truecolor: Option<bool>,
-    /// The font had no Braille patterns, so loading uses `|/-\.`
-    pub plain_spinner: bool,
+    /// Paint a dark canvas; off keeps the terminal's own background.
+    pub dark_background: bool,
 }
 
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
-            images: true,
             theme: ThemePreset::default(),
             accent: String::new(),
             setup_done: false,
-            posters: None,
+            posters: Posters::Auto,
+            images: None,
             symbols: SymbolSet::default(),
-            layout: LayoutStyle::default(),
             truecolor: None,
-            plain_spinner: false,
+            dark_background: true,
         }
-    }
-}
-
-impl UiConfig {
-    pub fn posters(&self) -> Posters {
-        self.posters.unwrap_or(if self.images {
-            Posters::Auto
-        } else {
-            Posters::Off
-        })
     }
 }
 
 impl Config {
-    pub fn load() -> Result<Self> {
-        Self::load_from(&Self::get_config_path()?)
+    pub fn path() -> Result<PathBuf> {
+        crate::paths::config_file().context("No configuration directory on this system")
     }
 
-    pub fn load_from(path: &std::path::Path) -> Result<Self> {
+    pub fn load_from(path: &Path) -> Result<Self> {
         if !path.exists() {
             return Ok(Self::default());
         }
-        let content = std::fs::read_to_string(path).context("Failed to read config file")?;
-        toml::from_str(&content).context("Failed to parse config file")
+        let text = std::fs::read_to_string(path).context("Could not read the settings file")?;
+        let mut config: Self =
+            toml::from_str(&text).context("The settings file is not valid TOML")?;
+        if config.ui.images == Some(false) {
+            config.ui.posters = Posters::Off;
+        }
+        if config.ui.posters == Posters::Ascii {
+            config.ui.posters = Posters::Blocks;
+        }
+        config.ui.images = None;
+        Ok(config)
     }
 
-    pub fn save_to(&self, path: &std::path::Path) -> Result<()> {
-        let parent = path.parent().context("Invalid config path")?;
-        std::fs::create_dir_all(parent).context("Failed to create config directory")?;
-        let content = toml::to_string_pretty(self).context("Failed to serialize config")?;
-        std::fs::write(path, content).context("Failed to write config file")
-    }
-
-    pub fn get_config_path() -> Result<PathBuf> {
-        let dirs = ProjectDirs::from("com", "silent9669", "ani-tui")
-            .context("Failed to get config directory")?;
-        Ok(dirs.config_dir().join("config.toml"))
+    pub fn save_to(&self, path: &Path) -> Result<()> {
+        let parent = path.parent().context("Invalid settings path")?;
+        std::fs::create_dir_all(parent).context("Could not create the settings folder")?;
+        let text = toml::to_string_pretty(self).context("Could not write the settings")?;
+        // Write then rename, so a crash cannot leave half a file.
+        let temporary = path.with_extension("toml.tmp");
+        std::fs::write(&temporary, text).context("Could not write the settings file")?;
+        std::fs::rename(&temporary, path).context("Could not replace the settings file")
     }
 }
 
@@ -332,56 +380,50 @@ impl Config {
 mod tests {
     use super::*;
 
-    #[test]
-    fn old_config_files_still_load() {
-        let config: Config = toml::from_str(
-            "[sources]\nallanime = true\nkkphim = false\n[theme]\nprimary_color = \"#fff\"\nsecondary_color = \"#000\"\n[player]\ndefault = \"mpv\"\n",
-        )
-        .unwrap();
-        assert!(!config.sources.kkphim);
-        assert!(config.sources.miruro);
-        assert_eq!(config.player, PlayerConfig::default());
+    fn load(text: &str) -> Config {
+        let path = std::env::temp_dir().join(format!(
+            "ani-tui-config-{}-{}.toml",
+            std::process::id(),
+            text.len()
+        ));
+        std::fs::write(&path, text).unwrap();
+        let config = Config::load_from(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        config
     }
 
     #[test]
-    fn an_old_quality_value_does_not_stop_startup() {
-        let config: Config = toml::from_str("[player]\nquality = \"1080p\"\n").unwrap();
-        assert_eq!(config.player.quality, Quality::Best);
-    }
-
-    #[test]
-    fn the_old_images_switch_still_counts() {
-        let posters = |text: &str| toml::from_str::<Config>(text).unwrap().ui.posters();
-        assert_eq!(posters("[ui]\nimages = false\n"), Posters::Off);
-        assert_eq!(posters("[ui]\nimages = true\n"), Posters::Auto);
-        assert_eq!(
-            posters("[ui]\nimages = false\nposters = \"ascii\"\n"),
-            Posters::Ascii
+    fn files_from_older_versions_still_load() {
+        let config = load(
+            "[sources]\nallanime = true\nkkphim = false\n[player]\nquality = \"1080p\"\nterminal_video = \"tct\"\n[ui]\nimages = false\nlayout = \"split\"\nplain_spinner = true\n",
         );
-        assert!(!Config::default().ui.setup_done);
-    }
-
-    #[test]
-    fn a_config_from_before_the_spinner_setting_still_loads() {
-        // Files written by 4.1.0 and earlier have no `plain_spinner`.
-        let old = "[ui]\nsetup_done = true\nsymbols = \"nerd\"\n";
-        let config: Config = toml::from_str(old).expect("old config should load");
-        assert!(!config.ui.plain_spinner);
-        assert_eq!(config.ui.symbols, SymbolSet::Nerd);
+        assert!(!config.sources.kkphim && config.sources.miruro);
+        assert_eq!(config.player.quality, Quality::Best);
+        assert_eq!(config.player.terminal_video, Some(TerminalVideo::Blocks));
+        assert_eq!(config.ui.posters, Posters::Off);
+        assert!(!config.ui.setup_done);
     }
 
     #[test]
     fn settings_survive_a_round_trip() {
         let mut config = Config::default();
         config.player.mode = PlayerMode::Terminal;
-        config.player.audio = Audio::Vietnamese;
-        config.player.terminal_video = Some("tct".into());
+        config.player.terminal_video = Some(TerminalVideo::Kitty);
+        config.player.video_quality = VideoQuality::Sharp;
+        config.ui.posters = Posters::Blocks;
+        config.ui.theme = ThemePreset::Violet;
         config.ui.setup_done = true;
-        config.ui.posters = Some(Posters::Blocks);
-        config.ui.symbols = SymbolSet::Nerd;
-        config.ui.layout = LayoutStyle::Compact;
-        config.ui.truecolor = Some(false);
-        let text = toml::to_string_pretty(&config).unwrap();
-        assert_eq!(toml::from_str::<Config>(&text).unwrap(), config);
+        let path =
+            std::env::temp_dir().join(format!("ani-tui-roundtrip-{}.toml", std::process::id()));
+        config.save_to(&path).unwrap();
+        assert_eq!(Config::load_from(&path).unwrap(), config);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn choices_cycle() {
+        assert_eq!(VideoQuality::Native.next(), VideoQuality::Smooth);
+        assert_eq!(PlayerMode::Window.next(), PlayerMode::Terminal);
+        assert_eq!(Audio::Japanese.label(), "Japanese");
     }
 }

@@ -1,594 +1,461 @@
-use super::{Anime, AnimeProvider, Episode, Language, StreamInfo, Subtitle};
+//! MovieBox, through the API its Android app uses. Every request is signed
+//! (HMAC-MD5 over the method, body hash and sorted query) and carries a
+//! token the first request hands out.
+
+use super::{Anime, Episode, Language, Provider, StreamInfo, Subtitle};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine as _;
+use base64::{engine::general_purpose::STANDARD, Engine};
 use hmac::{Hmac, Mac};
 use md5::{Digest, Md5};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Method, Url};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const API_BASES: [&str; 3] = [
+const NAME: &str = "MovieBox";
+const HOSTS: [&str; 3] = [
     "https://api4.aoneroom.com",
     "https://api5.aoneroom.com",
     "https://api6.aoneroom.com",
 ];
-const SECRET: &str = "NzZpUmwwN3MweFNOOWpxbUVXQXQ3OUVCSlp1bElRSXNWNjRGWnIyTw==";
-const MOBILE_USER_AGENT: &str = "com.community.oneroom/50020052 (Linux; U; Android 16; en_IN; sdk_gphone64_x86_64; Build/BP22.250325.006; Cronet/133.0.6876.3)";
-const PLAYBACK_USER_AGENT: &str =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36";
+/// The app's signing key, base64 of base64.
+const KEY: &str = "NzZpUmwwN3MweFNOOWpxbUVXQXQ3OUVCSlp1bElRSXNWNjRGWnIyTw==";
+const APP: &str = "com.community.oneroom/50020052 (Linux; U; Android 16; en_IN; sdk_gphone64_x86_64; Build/BP22.250325.006; Cronet/133.0.6876.3)";
 
-type HmacMd5 = Hmac<Md5>;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// An episode id: which edition, season and episode.
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct MovieBoxEpisode {
+struct EpisodeRef {
     subject_id: String,
     season: u32,
     episode: u32,
 }
 
-pub struct MovieBoxProvider {
+pub struct MovieBox {
     client: reqwest::Client,
-    tokens: tokio::sync::Mutex<HashMap<String, String>>,
+    tokens: tokio::sync::Mutex<HashMap<&'static str, String>>,
 }
 
-impl Default for MovieBoxProvider {
+impl Default for MovieBox {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl MovieBoxProvider {
+impl MovieBox {
     pub fn new() -> Self {
         Self {
             client: reqwest::Client::builder()
                 .timeout(Duration::from_secs(20))
                 .build()
-                .expect("failed to build MovieBox client"),
+                .unwrap_or_default(),
             tokens: tokio::sync::Mutex::new(HashMap::new()),
         }
     }
 
-    async fn get_token(&self, api_base: &str) -> Result<String> {
-        if let Some(token) = self.tokens.lock().await.get(api_base).cloned() {
-            return Ok(token);
+    async fn token(&self, host: &'static str) -> Result<String> {
+        if let Some(token) = self.tokens.lock().await.get(host) {
+            return Ok(token.clone());
         }
-
-        let url = Url::parse(api_base)?
-            .join("/wefeed-mobile-bff/tab-operating?page=1&tabId=0&version=")?;
-        let headers = signed_headers(&Method::GET, &url, None, None, None)?;
+        let url =
+            Url::parse(host)?.join("/wefeed-mobile-bff/tab-operating?page=1&tabId=0&version=")?;
         let response = self
             .client
-            .request(Method::GET, url)
-            .headers(headers)
+            .get(url.clone())
+            .headers(signed(&Method::GET, &url, None, None, None)?)
             .send()
             .await
-            .context("MovieBox auth request failed")?;
-
-        let status = response.status();
-        if !status.is_success() {
-            anyhow::bail!("PROVIDER_UNAVAILABLE: MovieBox auth failed (HTTP {status})");
-        }
-
-        let x_user = response
-            .headers()
-            .get("x-user")
-            .context("MovieBox auth response missing x-user header")?
-            .to_str()
-            .context("MovieBox auth x-user header is not valid UTF-8")?;
-
-        let x_user_json: Value =
-            serde_json::from_str(x_user).context("MovieBox auth x-user header is invalid JSON")?;
-
-        let token = x_user_json["token"]
+            .context("MovieBox did not answer")?;
+        anyhow::ensure!(
+            response.status().is_success(),
+            "MovieBox refused to sign in (HTTP {})",
+            response.status()
+        );
+        let user: Value = serde_json::from_str(
+            response
+                .headers()
+                .get("x-user")
+                .context("MovieBox sent no token")?
+                .to_str()?,
+        )?;
+        let token = user["token"]
             .as_str()
-            .context("MovieBox auth x-user header missing token")?
+            .context("MovieBox sent no token")?
             .to_string();
-
-        self.tokens
-            .lock()
-            .await
-            .insert(api_base.to_string(), token.clone());
+        self.tokens.lock().await.insert(host, token.clone());
         Ok(token)
     }
 
-    async fn request_json(
+    /// Tries each API host in turn.
+    async fn call(
         &self,
         method: Method,
         path: &str,
         body: Option<Value>,
         play_mode: Option<&str>,
     ) -> Result<Value> {
-        let body_text = body
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .context("failed to encode MovieBox request")?;
+        let body = body.map(|body| body.to_string());
         let mut failures = Vec::new();
-        for api_base in API_BASES {
+        for host in HOSTS {
             match self
-                .request_json_at(api_base, &method, path, body_text.as_deref(), play_mode)
+                .call_at(host, &method, path, body.as_deref(), play_mode)
                 .await
             {
                 Ok(value) => return Ok(value),
-                Err(error) => failures.push(format!("{api_base}: {error:#}")),
+                Err(error) => failures.push(format!("{error:#}")),
             }
         }
-        anyhow::bail!(
-            "PROVIDER_UNAVAILABLE: every MovieBox API host failed: {}",
-            failures.join("; ")
-        )
+        anyhow::bail!("MovieBox is unavailable: {}", failures.join("; "))
     }
 
-    async fn request_json_at(
+    async fn call_at(
         &self,
-        api_base: &str,
+        host: &'static str,
         method: &Method,
         path: &str,
-        body_text: Option<&str>,
+        body: Option<&str>,
         play_mode: Option<&str>,
     ) -> Result<Value> {
-        let url = Url::parse(api_base)?.join(path)?;
-        let token = self.get_token(api_base).await?;
-        let headers = signed_headers(method, &url, body_text, play_mode, Some(&token))?;
-        let mut request = self.client.request(method.clone(), url).headers(headers);
-        if let Some(body_text) = body_text {
-            request = request.body(body_text.to_string());
+        let url = Url::parse(host)?.join(path)?;
+        let token = self.token(host).await?;
+        let mut request = self
+            .client
+            .request(method.clone(), url.clone())
+            .headers(signed(method, &url, body, play_mode, Some(&token))?);
+        if let Some(body) = body {
+            request = request.body(body.to_string());
         }
-        let response = request
-            .send()
-            .await
-            .with_context(|| format!("MovieBox request failed through {api_base}"))?;
+        let response = request.send().await.context("MovieBox did not answer")?;
         let status = response.status();
-        let text = response
-            .text()
-            .await
-            .context("MovieBox returned an unreadable response")?;
-        let value: Value = serde_json::from_str(&text)
-            .with_context(|| format!("MovieBox returned invalid JSON (HTTP {status})"))?;
+        let value: Value = serde_json::from_str(&response.text().await?)
+            .context("MovieBox sent something that is not JSON")?;
         let code = value["code"].as_i64().unwrap_or_default();
         if !status.is_success() || code != 0 {
             let message = value["message"]
                 .as_str()
-                .or_else(|| value["msg"].as_str())
-                .unwrap_or("MovieBox request failed");
-            anyhow::bail!("PROVIDER_UNAVAILABLE: MovieBox HTTP {status}, code {code}: {message}");
+                .or(value["msg"].as_str())
+                .unwrap_or("request failed");
+            anyhow::bail!("MovieBox HTTP {status}, code {code}: {message}");
         }
         Ok(value)
     }
-
-    async fn details(&self, subject_id: &str) -> Result<Value> {
-        self.request_json(
-            Method::GET,
-            &format!("/wefeed-mobile-bff/subject-api/get?subjectId={subject_id}"),
-            None,
-            Some("2"),
-        )
-        .await
-    }
-
-    fn subject(value: &Value) -> &Value {
-        value["data"]["subject"]
-            .as_object()
-            .map(|_| &value["data"]["subject"])
-            .unwrap_or(&value["data"])
-    }
-
-    fn english_subject_id(details: &Value) -> Option<String> {
-        let subject = Self::subject(details);
-        let main_language = subject["lanName"]
-            .as_str()
-            .unwrap_or_default()
-            .to_lowercase();
-        if main_language.contains("english") && main_language.contains("sub") {
-            return json_string(&subject["subjectId"]);
-        }
-        subject["dubs"].as_array()?.iter().find_map(|dub| {
-            let language = dub["lanName"].as_str()?.to_lowercase();
-            (language.contains("english") && language.contains("sub"))
-                .then(|| json_string(&dub["subjectId"]))
-                .flatten()
-        })
-    }
-
-    fn parse_search_items(value: &Value) -> Vec<Anime> {
-        let mut subjects = Vec::new();
-        if let Some(groups) = value["data"]["results"].as_array() {
-            for group in groups {
-                if let Some(items) = group["subjects"].as_array() {
-                    subjects.extend(items.iter());
-                }
-            }
-        }
-        for key in ["subjectList", "items", "subjects"] {
-            if let Some(items) = value["data"][key].as_array() {
-                subjects.extend(items.iter());
-            }
-        }
-
-        let mut results = subjects
-            .into_iter()
-            .filter_map(|item| {
-                let subject = item.get("subject").unwrap_or(item);
-                let id =
-                    json_string(&subject["subjectId"]).or_else(|| json_string(&subject["id"]))?;
-                let title = subject["title"].as_str()?.trim().to_string();
-                let genres = subject["genre"].as_str().unwrap_or_default().to_lowercase();
-                let type_code = subject["subjectType"].as_i64().unwrap_or(1);
-                if type_code != 1 && type_code != 2 && type_code != 100 {
-                    return None;
-                }
-                if !genres.is_empty() && !genres.contains("anime") && !genres.contains("animation")
-                {
-                    return None;
-                }
-                Some(Anime {
-                    id,
-                    provider: "MovieBox".into(),
-                    title,
-                    alt_title: None,
-                    cover_url: subject["cover"]["url"]
-                        .as_str()
-                        .or_else(|| subject["coverUrl"].as_str())
-                        .unwrap_or_default()
-                        .to_string(),
-                    language: Language::English,
-                    total_episodes: subject["resourceDetectors"]["totalEpisode"]
-                        .as_u64()
-                        .map(|value| value as u32),
-                    synopsis: subject["description"].as_str().map(str::to_string),
-                    anilist_id: None,
-                })
-            })
-            .collect::<Vec<_>>();
-        results.dedup_by(|left, right| left.id == right.id);
-        results
-    }
 }
 
-#[async_trait]
-impl AnimeProvider for MovieBoxProvider {
-    fn name(&self) -> &str {
-        "MovieBox"
-    }
-
-    fn language(&self) -> Language {
-        Language::English
-    }
-
-    async fn search(&self, query: &str) -> Result<Vec<Anime>> {
-        let value = self
-            .request_json(
-                Method::POST,
-                "/wefeed-mobile-bff/subject-api/search/v2",
-                Some(serde_json::json!({
-                    "page": 1,
-                    "perPage": 20,
-                    "keyword": query,
-                })),
-                None,
-            )
-            .await?;
-        Ok(Self::parse_search_items(&value))
-    }
-
-    async fn get_episodes(&self, anime_id: &str) -> Result<Vec<Episode>> {
-        let details = self.details(anime_id).await?;
-        let english_id = Self::english_subject_id(&details).context(
-            "STREAM_NOT_FOUND: MovieBox has no certified English-sub edition for this title",
-        )?;
-        let seasons = self
-            .request_json(
-                Method::GET,
-                &format!("/wefeed-mobile-bff/subject-api/season-info?subjectId={english_id}"),
-                None,
-                Some("2"),
-            )
-            .await?;
-        let season_list = seasons["data"]["resource"]["seasons"]
-            .as_array()
-            .or_else(|| seasons["data"]["seasons"].as_array());
-        let mut episodes = Vec::new();
-        if let Some(season_list) = season_list {
-            let mut ordinal = 1u32;
-            for season in season_list {
-                let season_number = json_u32(&season["se"]).unwrap_or(1);
-                let episode_numbers = season["allEp"]
-                    .as_str()
-                    .map(|value| {
-                        value
-                            .split(',')
-                            .filter_map(|part| part.trim().parse::<u32>().ok())
-                            .collect::<Vec<_>>()
-                    })
-                    .filter(|items| !items.is_empty())
-                    .unwrap_or_else(|| {
-                        let maximum = json_u32(&season["maxEp"]).unwrap_or(1);
-                        (1..=maximum).collect()
-                    });
-                for episode_number in episode_numbers {
-                    let reference = MovieBoxEpisode {
-                        subject_id: english_id.clone(),
-                        season: season_number,
-                        episode: episode_number,
-                    };
-                    episodes.push(Episode {
-                        id: serde_json::to_string(&reference)?,
-                        // Editions can be partial, so a single season keeps its real numbers.
-                        number: if season_list.len() > 1 {
-                            ordinal
-                        } else {
-                            episode_number
-                        },
-                        title: Some(if season_list.len() > 1 {
-                            format!("Season {season_number}, Episode {episode_number}")
-                        } else {
-                            format!("Episode {episode_number}")
-                        }),
-                        thumbnail: None,
-                        aniskip_episode_number: Some(episode_number),
-                    });
-                    ordinal += 1;
-                }
-            }
-        }
-        if episodes.is_empty() {
-            episodes.push(Episode {
-                id: serde_json::to_string(&MovieBoxEpisode {
-                    subject_id: english_id,
-                    season: 0,
-                    episode: 0,
-                })?,
-                number: 1,
-                title: Some("Play movie".into()),
-                thumbnail: None,
-                aniskip_episode_number: Some(1),
-            });
-        }
-        Ok(episodes)
-    }
-
-    async fn get_stream_url(&self, episode_id: &str) -> Result<StreamInfo> {
-        let episode: MovieBoxEpisode = serde_json::from_str(episode_id)
-            .context("MovieBox received an invalid episode identifier")?;
-        let value = self
-            .request_json(
-                Method::GET,
-                &format!(
-                    "/wefeed-mobile-bff/subject-api/play-info?subjectId={}&se={}&ep={}",
-                    episode.subject_id, episode.season, episode.episode
-                ),
-                None,
-                Some("1"),
-            )
-            .await?;
-        let streams = value["data"]["streams"]
-            .as_array()
-            .context("STREAM_NOT_FOUND: MovieBox returned no streams")?;
-        let stream = streams
-            .iter()
-            .filter(|stream| stream["url"].as_str().is_some())
-            .max_by_key(|stream| stream_priority(stream["url"].as_str().unwrap_or_default()))
-            .context("STREAM_NOT_FOUND: MovieBox returned no playable stream")?;
-        let video_url = stream["url"]
-            .as_str()
-            .context("STREAM_NOT_FOUND: MovieBox returned an empty stream URL")?
-            .to_string();
-        let stream_id = json_string(&stream["id"]).unwrap_or_default();
-        let mut subtitles = Vec::new();
-        if !stream_id.is_empty() {
-            if let Ok(captions) = self
-                .request_json(
-                    Method::GET,
-                    &format!(
-                        "/wefeed-mobile-bff/subject-api/get-stream-captions?subjectId={}&streamId={stream_id}",
-                        episode.subject_id
-                    ),
-                    None,
-                    Some("1"),
-                )
-                .await
-            {
-                if let Some(items) = captions["data"]["extCaptions"].as_array() {
-                    subtitles.extend(items.iter().filter_map(|caption| {
-                        Some(Subtitle {
-                            language: caption["lanName"]
-                                .as_str()
-                                .or_else(|| caption["language"].as_str())
-                                .unwrap_or("English")
-                                .to_string(),
-                            url: caption["url"].as_str()?.to_string(),
-                        })
-                    }));
-                }
-            }
-        }
-        let mut headers = HashMap::new();
-        if video_url.to_lowercase().contains(".mpd") {
-            // DASH manifests on sacdn require the desktop UA, the web Referer
-            // and the CloudFront signing cookies.
-            headers.insert("Referer".into(), "https://h5.aoneroom.com/".into());
-            headers.insert("User-Agent".into(), PLAYBACK_USER_AGENT.into());
-        } else {
-            // Direct MP4s on hcdn3 bind their URL signature to the mobile app
-            // UA and reject requests carrying a Referer header.
-            headers.insert("User-Agent".into(), MOBILE_USER_AGENT.into());
-        }
-        if let Some(cookie) = stream["signCookie"].as_str() {
-            if !cookie.is_empty() {
-                headers.insert("Cookie".into(), cookie.to_string());
-            }
-        }
-        let qualities = stream["resolutions"]
-            .as_str()
-            .unwrap_or("Auto")
-            .split(',')
-            .map(|quality| quality.trim().to_string())
-            .collect();
-        Ok(StreamInfo {
-            video_url,
-            subtitles,
-            qualities,
-            headers,
-            use_curl: false,
-        })
-    }
+fn md5_hex(input: &[u8]) -> String {
+    Md5::digest(input)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
-fn signed_headers(
-    method: &Method,
-    url: &Url,
-    body: Option<&str>,
-    play_mode: Option<&str>,
-    auth_token: Option<&str>,
-) -> Result<reqwest::header::HeaderMap> {
-    use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, CONTENT_TYPE, USER_AGENT};
-
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .context("system clock is before Unix epoch")?
-        .as_millis() as u64;
-    let content_type = if method == Method::POST {
-        "application/json; charset=utf-8"
-    } else {
-        "application/json"
-    };
-    let canonical = canonical_string(method, url, body, timestamp, content_type);
-    let first = STANDARD.decode(SECRET)?;
-    let encoded_key = String::from_utf8(first).context("invalid MovieBox signing key")?;
-    let key = STANDARD.decode(encoded_key.trim())?;
-    let mut mac = HmacMd5::new_from_slice(&key).context("invalid MovieBox HMAC key")?;
-    mac.update(canonical.as_bytes());
-    let signature = STANDARD.encode(mac.finalize().into_bytes());
-    let token_hash = md5_hex(
-        timestamp
-            .to_string()
-            .chars()
-            .rev()
-            .collect::<String>()
-            .as_bytes(),
-    );
-
-    let mut headers = HeaderMap::new();
-    headers.insert(USER_AGENT, HeaderValue::from_static(MOBILE_USER_AGENT));
-    headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
-    headers.insert(CONTENT_TYPE, HeaderValue::from_str(content_type)?);
-    headers.insert(
-        HeaderName::from_static("x-client-token"),
-        HeaderValue::from_str(&format!("{timestamp},{token_hash}"))?,
-    );
-    headers.insert(
-        HeaderName::from_static("x-tr-signature"),
-        HeaderValue::from_str(&format!("{timestamp}|2|{signature}"))?,
-    );
-    headers.insert(
-        HeaderName::from_static("x-client-info"),
-        HeaderValue::from_str(&client_info())?,
-    );
-    headers.insert(
-        HeaderName::from_static("x-client-status"),
-        HeaderValue::from_static("0"),
-    );
-    if let Some(play_mode) = play_mode {
-        headers.insert(
-            HeaderName::from_static("x-play-mode"),
-            HeaderValue::from_str(play_mode)?,
-        );
-    }
-    if let Some(token) = auth_token {
-        headers.insert(
-            reqwest::header::AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {}", token))?,
-        );
-    }
-    Ok(headers)
-}
-
-fn canonical_string(
+fn canonical(
     method: &Method,
     url: &Url,
     body: Option<&str>,
     timestamp: u64,
     content_type: &str,
 ) -> String {
-    let mut query = url.query_pairs().into_owned().collect::<Vec<_>>();
+    let mut query: Vec<(String, String)> = url.query_pairs().into_owned().collect();
     query.sort();
-    let canonical_url = if query.is_empty() {
+    let path = if query.is_empty() {
         url.path().to_string()
     } else {
-        format!(
-            "{}?{}",
-            url.path(),
-            query
-                .into_iter()
-                .map(|(key, value)| format!("{key}={value}"))
-                .collect::<Vec<_>>()
-                .join("&")
-        )
+        let pairs: Vec<String> = query.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+        format!("{}?{}", url.path(), pairs.join("&"))
     };
-    let body_bytes = body.map(str::as_bytes);
-    let body_hash = body_bytes.map(md5_hex).unwrap_or_default();
-    let body_length = body_bytes
-        .map(|bytes| bytes.len().to_string())
-        .unwrap_or_default();
+    let (hash, length) = body.map_or((String::new(), String::new()), |body| {
+        (md5_hex(body.as_bytes()), body.len().to_string())
+    });
     format!(
-        "{}\napplication/json\n{content_type}\n{body_length}\n{timestamp}\n{body_hash}\n{canonical_url}",
-        method.as_str().to_uppercase()
+        "{}\napplication/json\n{content_type}\n{length}\n{timestamp}\n{hash}\n{path}",
+        method.as_str()
     )
 }
 
-fn client_info() -> String {
-    serde_json::json!({
-        "package_name": "com.community.oneroom",
-        "version_name": "3.0.05.0711.03",
-        "version_code": 50020052,
-        "os": "android",
-        "os_version": "16",
-        "device_id": "da2b99c821e6ea023e4be55b54d5f7d8",
-        "install_store": "ps",
-        "gaid": "d7578036d13336cc",
-        "brand": "google",
-        "model": "sdk_gphone64_x86_64",
-        "system_language": "en",
-        "net": "NETWORK_WIFI",
-        "region": "IN",
-        "timezone": "Asia/Calcutta",
-        "sp_code": ""
-    })
-    .to_string()
+fn signed(
+    method: &Method,
+    url: &Url,
+    body: Option<&str>,
+    play_mode: Option<&str>,
+    token: Option<&str>,
+) -> Result<HeaderMap> {
+    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
+    let content_type = if method == Method::POST {
+        "application/json; charset=utf-8"
+    } else {
+        "application/json"
+    };
+    let key = STANDARD.decode(String::from_utf8(STANDARD.decode(KEY)?)?.trim())?;
+    let mut mac = Hmac::<Md5>::new_from_slice(&key).context("invalid MovieBox key")?;
+    mac.update(canonical(method, url, body, timestamp, content_type).as_bytes());
+    let signature = STANDARD.encode(mac.finalize().into_bytes());
+    let reversed: String = timestamp.to_string().chars().rev().collect();
+    let client_info = json!({
+        "package_name": "com.community.oneroom", "version_name": "3.0.05.0711.03", "version_code": 50020052,
+        "os": "android", "os_version": "16", "device_id": "da2b99c821e6ea023e4be55b54d5f7d8",
+        "install_store": "ps", "gaid": "d7578036d13336cc", "brand": "google", "model": "sdk_gphone64_x86_64",
+        "system_language": "en", "net": "NETWORK_WIFI", "region": "IN", "timezone": "Asia/Calcutta", "sp_code": ""
+    });
+    let mut headers = HeaderMap::new();
+    let mut set = |name: &'static str, value: String| -> Result<()> {
+        headers.insert(
+            HeaderName::from_static(name),
+            HeaderValue::from_str(&value)?,
+        );
+        Ok(())
+    };
+    set("user-agent", APP.to_string())?;
+    set("accept", "application/json".to_string())?;
+    set("content-type", content_type.to_string())?;
+    set(
+        "x-client-token",
+        format!("{timestamp},{}", md5_hex(reversed.as_bytes())),
+    )?;
+    set("x-tr-signature", format!("{timestamp}|2|{signature}"))?;
+    set("x-client-info", client_info.to_string())?;
+    set("x-client-status", "0".to_string())?;
+    if let Some(mode) = play_mode {
+        set("x-play-mode", mode.to_string())?;
+    }
+    if let Some(token) = token {
+        set("authorization", format!("Bearer {token}"))?;
+    }
+    Ok(headers)
 }
 
-fn md5_hex(input: &[u8]) -> String {
-    let digest = Md5::digest(input);
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-fn json_string(value: &Value) -> Option<String> {
+fn text(value: &Value) -> Option<String> {
     value
         .as_str()
         .map(str::to_string)
-        .or_else(|| value.as_u64().map(|number| number.to_string()))
+        .or_else(|| value.as_u64().map(|n| n.to_string()))
 }
 
-fn json_u32(value: &Value) -> Option<u32> {
+fn number(value: &Value) -> Option<u32> {
     value
         .as_u64()
-        .map(|number| number as u32)
+        .map(|n| n as u32)
         .or_else(|| value.as_str()?.parse().ok())
 }
 
-fn stream_priority(url: &str) -> u8 {
-    let lowercase = url.to_lowercase();
-    if lowercase.contains(".m3u8") {
-        3
-    } else if lowercase.contains(".mpd") {
-        2
+fn parse_search(value: &Value) -> Vec<Anime> {
+    let data = &value["data"];
+    let grouped = data["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|group| group["subjects"].as_array().into_iter().flatten());
+    let flat = ["subjectList", "items", "subjects"]
+        .into_iter()
+        .flat_map(|key| data[key].as_array().into_iter().flatten());
+    let mut results: Vec<Anime> = grouped
+        .chain(flat)
+        .filter_map(|item| {
+            let subject = item.get("subject").unwrap_or(item);
+            let genres = subject["genre"].as_str().unwrap_or_default().to_lowercase();
+            let kind = subject["subjectType"].as_i64().unwrap_or(1);
+            if ![1, 2, 100].contains(&kind) || (!genres.is_empty() && !genres.contains("anim")) {
+                return None;
+            }
+            let id = text(&subject["subjectId"]).or_else(|| text(&subject["id"]))?;
+            let mut anime = Anime::new(NAME, id, subject["title"].as_str()?.trim());
+            anime.cover_url = subject["cover"]["url"]
+                .as_str()
+                .or(subject["coverUrl"].as_str())
+                .unwrap_or_default()
+                .to_string();
+            anime.total_episodes = number(&subject["resourceDetectors"]["totalEpisode"]);
+            anime.synopsis = subject["description"].as_str().map(str::to_string);
+            Some(anime)
+        })
+        .collect();
+    results.dedup_by(|a, b| a.id == b.id);
+    results
+}
+
+/// The edition with English subtitles: the title itself or one of its dubs.
+fn english_edition(details: &Value) -> Option<String> {
+    let data = &details["data"];
+    let subject = if data["subject"].is_object() {
+        &data["subject"]
     } else {
-        1
+        data
+    };
+    let english = |language: &Value| {
+        let language = language.as_str().unwrap_or_default().to_lowercase();
+        language.contains("english") && language.contains("sub")
+    };
+    if english(&subject["lanName"]) {
+        return text(&subject["subjectId"]);
+    }
+    subject["dubs"]
+        .as_array()?
+        .iter()
+        .find(|dub| english(&dub["lanName"]))
+        .and_then(|dub| text(&dub["subjectId"]))
+}
+
+fn parse_seasons(edition: &str, seasons: &Value) -> Vec<Episode> {
+    let list = seasons["data"]["resource"]["seasons"]
+        .as_array()
+        .or(seasons["data"]["seasons"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    let several = list.len() > 1;
+    let mut episodes = Vec::new();
+    for season in &list {
+        let season_number = number(&season["se"]).unwrap_or(1);
+        let mut numbers: Vec<u32> = season["allEp"]
+            .as_str()
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|n| n.trim().parse().ok())
+            .collect();
+        if numbers.is_empty() {
+            numbers = (1..=number(&season["maxEp"]).unwrap_or(1)).collect();
+        }
+        for episode in numbers {
+            let id = json!({"subjectId": edition, "season": season_number, "episode": episode})
+                .to_string();
+            // Several seasons are numbered straight through; one keeps its own numbers.
+            let mut item = Episode::new(
+                id,
+                if several {
+                    episodes.len() as u32 + 1
+                } else {
+                    episode
+                },
+            );
+            item.title = several.then(|| format!("Season {season_number}, episode {episode}"));
+            episodes.push(item);
+        }
+    }
+    if episodes.is_empty() {
+        let mut movie = Episode::new(
+            json!({"subjectId": edition, "season": 0, "episode": 0}).to_string(),
+            1,
+        );
+        movie.title = Some("Movie".into());
+        episodes.push(movie);
+    }
+    episodes
+}
+
+#[async_trait]
+impl Provider for MovieBox {
+    fn name(&self) -> &'static str {
+        NAME
+    }
+
+    fn languages(&self) -> &'static [Language] {
+        &[Language::English]
+    }
+
+    async fn search(&self, query: &str) -> Result<Vec<Anime>> {
+        let body = json!({"page": 1, "perPage": 20, "keyword": query});
+        Ok(parse_search(
+            &self
+                .call(
+                    Method::POST,
+                    "/wefeed-mobile-bff/subject-api/search/v2",
+                    Some(body),
+                    None,
+                )
+                .await?,
+        ))
+    }
+
+    async fn episodes(&self, anime_id: &str) -> Result<Vec<Episode>> {
+        anyhow::ensure!(
+            anime_id.bytes().all(|b| b.is_ascii_digit()),
+            "MovieBox show id is invalid"
+        );
+        let details = self
+            .call(
+                Method::GET,
+                &format!("/wefeed-mobile-bff/subject-api/get?subjectId={anime_id}"),
+                None,
+                Some("2"),
+            )
+            .await?;
+        let edition = english_edition(&details)
+            .context("MovieBox has no English-subtitled edition of this show")?;
+        let seasons = self
+            .call(
+                Method::GET,
+                &format!("/wefeed-mobile-bff/subject-api/season-info?subjectId={edition}"),
+                None,
+                Some("2"),
+            )
+            .await?;
+        Ok(parse_seasons(&edition, &seasons))
+    }
+
+    async fn stream(&self, episode_id: &str, dub: bool) -> Result<StreamInfo> {
+        anyhow::ensure!(!dub, "MovieBox dubs are separate shows");
+        let episode: EpisodeRef =
+            serde_json::from_str(episode_id).context("MovieBox episode id is invalid")?;
+        let path = format!(
+            "/wefeed-mobile-bff/subject-api/play-info?subjectId={}&se={}&ep={}",
+            episode.subject_id, episode.season, episode.episode
+        );
+        let info = self.call(Method::GET, &path, None, Some("1")).await?;
+        let rank = |url: &str| {
+            let url = url.to_lowercase();
+            u8::from(url.contains(".mpd")) + 2 * u8::from(url.contains(".m3u8"))
+        };
+        let stream = info["data"]["streams"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|s| s["url"].as_str().is_some_and(|url| !url.is_empty()))
+            .max_by_key(|s| rank(s["url"].as_str().unwrap_or_default()))
+            .context("MovieBox has no stream for this episode")?;
+        let video_url = stream["url"].as_str().unwrap_or_default().to_string();
+        let mut subtitles = Vec::new();
+        if let Some(id) = text(&stream["id"]) {
+            let path = format!(
+                "/wefeed-mobile-bff/subject-api/get-stream-captions?subjectId={}&streamId={id}",
+                episode.subject_id
+            );
+            if let Ok(captions) = self.call(Method::GET, &path, None, Some("1")).await {
+                subtitles.extend(
+                    captions["data"]["extCaptions"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|caption| {
+                            Some(Subtitle {
+                                language: caption["lanName"]
+                                    .as_str()
+                                    .or(caption["language"].as_str())
+                                    .unwrap_or("English")
+                                    .to_string(),
+                                url: caption["url"].as_str()?.to_string(),
+                            })
+                        }),
+                );
+            }
+        }
+        let mut headers = HashMap::new();
+        if video_url.to_lowercase().contains(".mpd") {
+            // DASH manifests want the web player's headers.
+            headers.insert("Referer".into(), "https://h5.aoneroom.com/".into());
+            headers.insert("User-Agent".into(), crate::net::BROWSER.into());
+        } else {
+            // MP4 links are signed for the app and refuse a Referer.
+            headers.insert("User-Agent".into(), APP.into());
+        }
+        if let Some(cookie) = stream["signCookie"].as_str().filter(|c| !c.is_empty()) {
+            headers.insert("Cookie".into(), cookie.to_string());
+        }
+        Ok(StreamInfo {
+            video_url,
+            subtitles,
+            headers,
+        })
     }
 }
 
@@ -597,25 +464,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn canonical_query_is_sorted() {
+    fn the_signed_query_is_sorted() {
         let url = Url::parse("https://api3.aoneroom.com/play?subjectId=123&se=1&ep=2").unwrap();
-        let canonical = canonical_string(&Method::GET, &url, None, 100, "application/json");
-        assert!(canonical.ends_with("/play?ep=2&se=1&subjectId=123"));
+        assert!(canonical(&Method::GET, &url, None, 100, "application/json")
+            .ends_with("/play?ep=2&se=1&subjectId=123"));
+        let headers = signed(&Method::GET, &url, None, Some("1"), Some("t")).unwrap();
+        assert_eq!(headers["authorization"], "Bearer t");
+        assert!(headers["x-tr-signature"].to_str().unwrap().contains("|2|"));
     }
 
     #[test]
-    fn parses_grouped_search_results() {
-        let value = serde_json::json!({
-            "data": {"results": [{"subjects": [{
-                "subjectId": "42",
-                "title": "Your Name",
-                "genre": "Anime, Romance",
-                "subjectType": 1,
-                "cover": {"url": "https://example.com/cover.jpg"}
-            }]}]}
-        });
-        let results = MovieBoxProvider::parse_search_items(&value);
+    fn reads_results_editions_and_seasons() {
+        let value = json!({"data": {"results": [{"subjects": [
+            {"subjectId": "42", "title": "Your Name", "genre": "Anime, Romance", "subjectType": 1, "cover": {"url": "https://example.com/c.jpg"}},
+            {"subjectId": "7", "title": "A Drama", "genre": "Drama", "subjectType": 2}
+        ]}]}});
+        let results = parse_search(&value);
         assert_eq!(results.len(), 1);
-        assert_eq!(results[0].id, "42");
+        assert_eq!(results[0].cover_url, "https://example.com/c.jpg");
+
+        let details = json!({"data": {"subject": {"subjectId": 1, "lanName": "Japanese", "dubs": [{"subjectId": 9, "lanName": "English sub"}]}}});
+        assert_eq!(english_edition(&details).as_deref(), Some("9"));
+
+        let seasons =
+            json!({"data": {"seasons": [{"se": 1, "allEp": "1,2"}, {"se": 2, "maxEp": 1}]}});
+        let episodes = parse_seasons("9", &seasons);
+        assert_eq!(
+            episodes.iter().map(|e| e.number).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        assert_eq!(episodes[2].title.as_deref(), Some("Season 2, episode 1"));
+        assert!(episodes[2].id.contains("\"season\":2"));
     }
 }

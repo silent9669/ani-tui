@@ -1,6 +1,6 @@
 [package]
 name = "ani-tui"
-version = "4.3.0"
+version = "5.0.0"
 edition = "2021"
 authors = ["silent9669 <dev@silent9669.com>"]
 description = "Netflix-inspired TUI for anime streaming"
@@ -34,7 +34,6 @@ directories = "5.0"
 
 # Error handling
 anyhow = "1.0"
-thiserror = "1.0"
 
 # CLI arguments
 clap = { version = "4.4", features = ["derive"] }
@@ -61,6 +60,7 @@ semver = "1.0"
 # Request signing and decoding
 hmac = "0.12"
 md-5 = "0.10"
+unicode-width = "0.2.3"
 
 [profile.release]
 opt-level = 3

@@ -1,146 +1,128 @@
-use ani_tui::config::Config;
+use ani_tui::config::{Config, TerminalVideo};
+use ani_tui::db::Database;
+use ani_tui::providers::Registry;
 use ani_tui::ui::App;
-use ani_tui::update::{InstallMethod, UpdateChecker, CURRENT_VERSION};
 use anyhow::Result;
 use clap::Parser;
 use std::sync::Arc;
 
 #[derive(Parser)]
-#[command(name = "ani-tui")]
-#[command(about = "Watch anime from the terminal")]
-#[command(version)]
+#[command(name = "ani-tui", about = "Watch anime from the terminal", version)]
 struct Cli {
-    /// Search query to start with
+    /// Start with a search
     #[arg(short, long)]
     query: Option<String>,
-
-    /// Path to configuration file
+    /// Settings file to use
     #[arg(short, long)]
-    config: Option<String>,
-
-    /// Check again what this terminal can show
+    config: Option<std::path::PathBuf>,
+    /// Run the setup again
     #[arg(long)]
     setup: bool,
-
-    /// Enable debug mode
-    #[arg(short, long)]
-    debug: bool,
-
-    /// Check for and install updates
+    /// Install the latest release
     #[arg(long)]
     update: bool,
-
-    /// Check for updates without installing
+    /// Say whether a newer release exists
     #[arg(long)]
     check_update: bool,
+    /// Play a test picture in the terminal and print how many frames were
+    /// shown: kitty, sixel, iterm2 or blocks
+    #[arg(long, value_name = "OUTPUT")]
+    test_video: Option<Option<String>>,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-
-    if cli.debug {
-        tracing_subscriber::fmt::init();
-    }
-
+    log_to_file();
     if cli.check_update {
-        return handle_check_update().await;
+        match ani_tui::update::check().await {
+            Ok(Some(version)) => println!(
+                "ani-tui {version} is available (this is {})",
+                ani_tui::update::VERSION
+            ),
+            Ok(None) => println!("ani-tui {} is the latest", ani_tui::update::VERSION),
+            Err(error) => eprintln!("Could not check for updates: {error:#}"),
+        }
+        return Ok(());
     }
-
     if cli.update {
-        return handle_self_update().await;
+        let version = tokio::task::spawn_blocking(|| ani_tui::update::install(true)).await??;
+        println!("Updated to {version}");
+        return Ok(());
     }
-
-    let config_path = cli.config.map(std::path::PathBuf::from);
-    let config = match &config_path {
-        Some(path) => Config::load_from(path)?,
-        None => Config::load()?,
+    let path = match cli.config {
+        Some(path) => path,
+        None => Config::path()?,
     };
-    let db = Arc::new(ani_tui::db::Database::new().await?);
-    let mut app = App::new(config, db).await?;
-    if let Some(path) = config_path {
-        app.set_config_path(path);
-    }
-
+    let mut config = Config::load_from(&path)?;
     if cli.setup {
-        app.request_setup();
+        config.ui.setup_done = false;
     }
+    if let Some(output) = cli.test_video {
+        return test_video(&config, output.map(TerminalVideo::from));
+    }
+    let db = Arc::new(Database::open_default()?);
+    let registry = Registry::new(&config.sources);
+    let mut app = App::new(config, db, registry);
+    app.set_config_path(path);
     if let Some(query) = cli.query {
-        app.set_initial_search(query);
+        app.start_search_with(query);
     }
+    let mut terminal = ratatui::init();
+    let _ = ratatui::crossterm::execute!(
+        std::io::stdout(),
+        ratatui::crossterm::event::EnableBracketedPaste
+    );
+    let result = app.run(&mut terminal).await;
+    let _ = ratatui::crossterm::execute!(
+        std::io::stdout(),
+        ratatui::crossterm::event::DisableBracketedPaste
+    );
+    ratatui::restore();
+    result
+}
 
-    app.run().await?;
-
+fn test_video(config: &Config, output: Option<TerminalVideo>) -> Result<()> {
+    let options = ani_tui::player::video::Options {
+        output: output
+            .or(config.player.terminal_video)
+            .unwrap_or(TerminalVideo::Kitty),
+        quality: config.player.video_quality,
+        cell: None,
+        truecolor: ani_tui::ui::theme::truecolor(&config.ui),
+        compress: config.player.kitty_compress,
+        accent: ratatui::style::Color::Red,
+    };
+    let mut terminal = ratatui::init();
+    let result =
+        ani_tui::player::video::test(&mut terminal, config.player.command.as_deref(), &options);
+    ratatui::restore();
+    let stats = result?;
+    let (decoded, shown) = stats.fps();
+    println!(
+        "{:?}: mpv drew {} frames ({decoded:.1}/s), {} reached the screen ({shown:.1}/s, {:.0}%), {} KB a frame",
+        options.output,
+        stats.decoded,
+        stats.shown,
+        stats.delivered() * 100.0,
+        stats.bytes / stats.shown.max(1) / 1024
+    );
     Ok(())
 }
 
-async fn handle_check_update() -> Result<()> {
-    let checker = UpdateChecker::new();
-
-    match checker.check().await {
-        Ok(Some(result)) if result.has_update => {
-            println!(
-                "ani-tui v{} is available (current: v{})",
-                result.latest_version, result.current_version
-            );
-
-            let method = UpdateChecker::detect_install_method();
-            match method {
-                InstallMethod::Homebrew => {
-                    println!("Run: brew upgrade ani-tui");
-                }
-                InstallMethod::Scoop => {
-                    println!("Run: scoop update ani-tui");
-                }
-                InstallMethod::Binary => {
-                    println!("Run: ani-tui --update");
-                }
-            }
-            println!("\nRelease notes: {}", result.release_url);
-        }
-        Ok(Some(_)) => {
-            println!("ani-tui is up to date (v{})", CURRENT_VERSION);
-        }
-        Ok(None) => {
-            eprintln!("Could not check for updates. Please try again later.");
-        }
-        Err(e) => {
-            eprintln!("Update check failed: {}", e);
-        }
+/// Warnings go to a file: the screen belongs to the interface.
+fn log_to_file() {
+    let path = ani_tui::paths::cache_dir().join("ani-tui.log");
+    if let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)
+    {
+        let _ = tracing_subscriber::fmt()
+            .with_writer(std::sync::Mutex::new(file))
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .try_init();
     }
-
-    Ok(())
-}
-
-async fn handle_self_update() -> Result<()> {
-    let method = UpdateChecker::detect_install_method();
-
-    match method {
-        InstallMethod::Homebrew => {
-            eprintln!("Installed via Homebrew.");
-            eprintln!("Please run: brew update && brew upgrade ani-tui");
-            std::process::exit(1);
-        }
-        InstallMethod::Scoop => {
-            eprintln!("Installed via Scoop.");
-            eprintln!("Please run: scoop update ani-tui");
-            std::process::exit(1);
-        }
-        InstallMethod::Binary => {}
-    }
-
-    println!("Checking for updates...");
-
-    match UpdateChecker::self_update() {
-        Ok(version) => {
-            println!("\nSuccessfully updated to v{}!", version);
-            println!("Please restart ani-tui to use the new version.");
-        }
-        Err(e) => {
-            eprintln!("\nUpdate failed: {}", e);
-            std::process::exit(1);
-        }
-    }
-
-    Ok(())
 }

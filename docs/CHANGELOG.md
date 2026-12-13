@@ -5,6 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.0.0] - 2026-12-13
+### Changed
+- Rewritten from the ground up: interface, sources, player and setup.
+- A new interface in the style of a streaming service: the focused show large
+  at the top of Home with rows of posters below (Continue Watching with
+  progress bars, My List, Trending Now and Popular from AniList), a poster
+  grid for search, and a show page with details, sources and episodes.
+- A new setup: a checklist of what the terminal and mpv can do, live poster
+  samples, a video test that reports how many frames reached the screen,
+  icons and language.
+- All seven sources rewritten on a shared HTTP helper with timeouts and
+  readable errors. A show found on Trending is looked up on every source by
+  its names.
+- When an episode ends, the next one starts after a countdown.
+
+### Fixed
+- Lost frames when playing inside the terminal. mpv used to write full-size
+  raw frames straight to the terminal and waited, or dropped frames, whenever
+  the terminal fell behind. Frames now come back to ani-tui, are sent at the
+  size of the window in the smallest form the terminal reads, and a frame the
+  terminal has not taken yet is replaced by the newer one. In tests at the
+  same bandwidth, mpv alone showed 25 of 120 frames; the new path shows all
+  120, and on a terminal ten times slower it still keeps time with the sound.
+- Streams are read further ahead and failed segments are retried instead of
+  skipped.
+
+### Added
+- Player bar with pause, seek, volume, subtitle and audio switching, next
+  episode, and a frame-rate overlay (`i`).
+- `ani-tui --test-video` prints the frames drawn and shown in this terminal.
+
 ## [4.3.0] - 2026-12-13
 ### Added
 - A startup splash: the name in FIGlet block letters, the version and a

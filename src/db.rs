@@ -1,526 +1,301 @@
+//! What has been watched, favourites and cached posters, in SQLite. The
+//! tables are the ones earlier versions created, so history carries over.
+
+use crate::providers::Anime;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use directories::ProjectDirs;
-use rusqlite::{params, Connection};
-use std::path::PathBuf;
-use std::sync::Arc;
-use tokio::sync::Mutex;
+use rusqlite::{params, Connection, OptionalExtension};
+use std::path::Path;
+use std::sync::Mutex;
 
 pub struct Database {
-    conn: Arc<Mutex<Connection>>,
+    conn: Mutex<Connection>,
 }
 
-#[derive(Debug, Clone)]
-pub struct WatchHistory {
-    pub anime_id: String,
+/// Where a show was left: one row per show and source.
+#[derive(Debug, Clone, PartialEq)]
+pub struct History {
+    /// `provider:id`, see [`key`].
+    pub key: String,
     pub provider: String,
     pub title: String,
     pub cover_url: String,
-    pub episode_number: u32,
-    pub episode_title: Option<String>,
-    pub position_seconds: u64,
-    pub total_seconds: u64,
+    pub episode: u32,
+    pub position: u64,
+    pub duration: u64,
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone)]
-pub struct ImageCache {
-    pub id: String,
-    pub url: String,
-    pub data: Vec<u8>,
-    pub accessed_at: DateTime<Utc>,
+impl History {
+    /// Rebuilds the show this row is about.
+    pub fn anime(&self) -> Anime {
+        anime_from(&self.key, &self.provider, &self.title, &self.cover_url)
+    }
+
+    /// Stopped part way, worth resuming from `position`.
+    pub fn resumable(&self) -> bool {
+        self.position > 30 && self.duration > 0 && self.position * 10 < self.duration * 9
+    }
+
+    /// How far into the episode, 0 to 1.
+    pub fn progress(&self) -> f64 {
+        if self.duration == 0 {
+            return 0.0;
+        }
+        (self.position as f64 / self.duration as f64).clamp(0.0, 1.0)
+    }
 }
 
-#[derive(Debug, Clone)]
-pub struct UpdateInfo {
-    pub latest_version: String,
-    pub checked_at: DateTime<Utc>,
-    pub show_notification: bool,
+/// The database key for a show on one source.
+pub fn key(anime: &Anime) -> String {
+    format!("{}:{}", anime.provider, anime.id)
 }
+
+fn anime_from(key: &str, provider: &str, title: &str, cover_url: &str) -> Anime {
+    let id = key.strip_prefix(&format!("{provider}:")).unwrap_or(key);
+    let mut anime = Anime::new(provider, id, title);
+    anime.cover_url = cover_url.to_string();
+    anime
+}
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS watch_history (
+    anime_id TEXT PRIMARY KEY, provider TEXT NOT NULL, title TEXT NOT NULL, cover_url TEXT NOT NULL,
+    episode_number INTEGER NOT NULL, episode_title TEXT, position_seconds INTEGER NOT NULL,
+    total_seconds INTEGER NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS image_cache (
+    id TEXT PRIMARY KEY, url TEXT UNIQUE NOT NULL, data BLOB NOT NULL, accessed_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS favorites (
+    anime_id TEXT PRIMARY KEY, provider TEXT NOT NULL, title TEXT NOT NULL, cover_url TEXT NOT NULL,
+    added_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS watched_episodes (
+    anime_id TEXT NOT NULL, episode_number INTEGER NOT NULL, PRIMARY KEY (anime_id, episode_number));
+CREATE INDEX IF NOT EXISTS idx_watch_history_updated ON watch_history(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_image_cache_accessed ON image_cache(accessed_at);
+";
 
 impl Database {
-    pub async fn new() -> Result<Self> {
-        Self::open(Self::default_db_path()?).await
+    pub fn open_default() -> Result<Self> {
+        Self::open(&crate::paths::database_file().context("No data directory on this system")?)
     }
 
-    pub async fn open(db_path: PathBuf) -> Result<Self> {
-        // Ensure parent directory exists
-        if let Some(parent) = db_path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
         }
+        let conn =
+            Connection::open(path).with_context(|| format!("Could not open {}", path.display()))?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
 
-        let conn = Connection::open(&db_path)
-            .with_context(|| format!("Failed to open database at {:?}", db_path))?;
+    pub fn in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
 
-        let db = Self {
-            conn: Arc::new(Mutex::new(conn)),
+    fn with<T>(&self, work: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(work(&conn)?)
+    }
+
+    pub fn save_history(&self, entry: &History) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "INSERT OR REPLACE INTO watch_history (anime_id, provider, title, cover_url, episode_number,
+                 episode_title, position_seconds, total_seconds, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8)",
+                params![entry.key, entry.provider, entry.title, entry.cover_url, entry.episode, entry.position, entry.duration, entry.updated_at.to_rfc3339()],
+            )
+            .map(drop)
+        })
+    }
+
+    /// Newest first.
+    pub fn history(&self, limit: usize) -> Result<Vec<History>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT anime_id, provider, title, cover_url, episode_number, position_seconds, total_seconds, updated_at
+                 FROM watch_history ORDER BY updated_at DESC LIMIT ?1",
+            )?;
+            let rows = statement.query_map([limit], |row| {
+                Ok(History {
+                    key: row.get(0)?,
+                    provider: row.get(1)?,
+                    title: row.get(2)?,
+                    cover_url: row.get(3)?,
+                    episode: row.get(4)?,
+                    position: row.get(5)?,
+                    duration: row.get(6)?,
+                    updated_at: row.get::<_, String>(7)?.parse().unwrap_or_else(|_| Utc::now()),
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    pub fn remove_history(&self, key: &str) -> Result<()> {
+        self.with(|conn| {
+            conn.execute("DELETE FROM watch_history WHERE anime_id = ?1", [key])
+                .map(drop)
+        })
+    }
+
+    pub fn set_watched(&self, key: &str, episode: u32, watched: bool) -> Result<()> {
+        let sql = if watched {
+            "INSERT OR IGNORE INTO watched_episodes (anime_id, episode_number) VALUES (?1, ?2)"
+        } else {
+            "DELETE FROM watched_episodes WHERE anime_id = ?1 AND episode_number = ?2"
         };
-
-        db.init_tables().await?;
-
-        Ok(db)
+        self.with(|conn| conn.execute(sql, params![key, episode]).map(drop))
     }
 
-    async fn init_tables(&self) -> Result<()> {
-        let conn = self.conn.lock().await;
-
-        // Watch history table
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS watch_history (
-                anime_id TEXT PRIMARY KEY,
-                provider TEXT NOT NULL,
-                title TEXT NOT NULL,
-                cover_url TEXT NOT NULL,
-                episode_number INTEGER NOT NULL,
-                episode_title TEXT,
-                position_seconds INTEGER NOT NULL,
-                total_seconds INTEGER NOT NULL,
-                updated_at TEXT NOT NULL
-            )",
-            [],
-        )?;
-
-        // Image cache table
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS image_cache (
-                id TEXT PRIMARY KEY,
-                url TEXT UNIQUE NOT NULL,
-                data BLOB NOT NULL,
-                accessed_at TEXT NOT NULL
-            )",
-            [],
-        )?;
-
-        // Metadata cache table
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS metadata_cache (
-                anilist_id INTEGER PRIMARY KEY,
-                title TEXT NOT NULL,
-                description TEXT,
-                rating INTEGER,
-                cover_url TEXT,
-                genres TEXT,
-                episode_count INTEGER,
-                cached_at TEXT NOT NULL
-            )",
-            [],
-        )?;
-
-        // Favorites table
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS favorites (
-                anime_id TEXT PRIMARY KEY,
-                provider TEXT NOT NULL,
-                title TEXT NOT NULL,
-                cover_url TEXT NOT NULL,
-                added_at TEXT NOT NULL
-            )",
-            [],
-        )?;
-
-        // Update info table
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS update_info (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
-                latest_version TEXT NOT NULL,
-                checked_at TEXT NOT NULL,
-                show_notification INTEGER DEFAULT 0
-            )",
-            [],
-        )?;
-
-        // Episodes the user has finished or started
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS watched_episodes (
-                anime_id TEXT NOT NULL,
-                episode_number INTEGER NOT NULL,
-                PRIMARY KEY (anime_id, episode_number)
-            )",
-            [],
-        )?;
-
-        // Indexes
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_watch_history_updated 
-             ON watch_history(updated_at DESC)",
-            [],
-        )?;
-
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_image_cache_accessed 
-             ON image_cache(accessed_at)",
-            [],
-        )?;
-
-        Ok(())
+    pub fn watched(&self, key: &str) -> Result<Vec<u32>> {
+        self.with(|conn| {
+            let mut statement =
+                conn.prepare("SELECT episode_number FROM watched_episodes WHERE anime_id = ?1")?;
+            let rows = statement.query_map([key], |row| row.get(0))?;
+            rows.collect()
+        })
     }
 
-    pub async fn mark_watched(&self, anime_id: &str, episode: u32) -> Result<()> {
-        let conn = self.conn.lock().await;
-        conn.execute(
-            "INSERT OR IGNORE INTO watched_episodes (anime_id, episode_number) VALUES (?1, ?2)",
-            params![anime_id, episode],
-        )?;
-        Ok(())
+    pub fn set_favorite(&self, anime: &Anime, favorite: bool) -> Result<()> {
+        let key = key(anime);
+        self.with(|conn| {
+            if favorite {
+                conn.execute(
+                    "INSERT OR REPLACE INTO favorites (anime_id, provider, title, cover_url, added_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![key, anime.provider, anime.title, anime.cover_url, Utc::now().to_rfc3339()],
+                )
+            } else {
+                conn.execute("DELETE FROM favorites WHERE anime_id = ?1", [&key])
+            }
+            .map(drop)
+        })
     }
 
-    pub async fn unmark_watched(&self, anime_id: &str, episode: u32) -> Result<()> {
-        let conn = self.conn.lock().await;
-        conn.execute(
-            "DELETE FROM watched_episodes WHERE anime_id = ?1 AND episode_number = ?2",
-            params![anime_id, episode],
-        )?;
-        Ok(())
+    pub fn is_favorite(&self, key: &str) -> Result<bool> {
+        self.with(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM favorites WHERE anime_id = ?1",
+                [key],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|n| n > 0)
+        })
     }
 
-    pub async fn watched_episodes(&self, anime_id: &str) -> Result<Vec<u32>> {
-        let conn = self.conn.lock().await;
-        let mut statement =
-            conn.prepare("SELECT episode_number FROM watched_episodes WHERE anime_id = ?1")?;
-        let episodes = statement
-            .query_map([anime_id], |row| row.get(0))?
-            .collect::<Result<_, _>>()?;
-        Ok(episodes)
+    /// Newest first.
+    pub fn favorites(&self, limit: usize) -> Result<Vec<Anime>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare("SELECT anime_id, provider, title, cover_url FROM favorites ORDER BY added_at DESC LIMIT ?1")?;
+            let rows = statement.query_map([limit], |row| {
+                Ok(anime_from(&row.get::<_, String>(0)?, &row.get::<_, String>(1)?, &row.get::<_, String>(2)?, &row.get::<_, String>(3)?))
+            })?;
+            rows.collect()
+        })
     }
 
-    pub async fn save_watch_history(&self, history: &WatchHistory) -> Result<()> {
-        let conn = self.conn.lock().await;
-
-        conn.execute(
-            "INSERT OR REPLACE INTO watch_history 
-             (anime_id, provider, title, cover_url, episode_number, episode_title, 
-              position_seconds, total_seconds, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                history.anime_id,
-                history.provider,
-                history.title,
-                history.cover_url,
-                history.episode_number,
-                history.episode_title,
-                history.position_seconds,
-                history.total_seconds,
-                history.updated_at.to_rfc3339(),
-            ],
-        )?;
-
-        Ok(())
-    }
-
-    pub async fn get_watch_history(&self, anime_id: &str) -> Result<Option<WatchHistory>> {
-        let conn = self.conn.lock().await;
-
-        let mut stmt = conn.prepare(
-            "SELECT anime_id, provider, title, cover_url, episode_number, episode_title,
-                    position_seconds, total_seconds, updated_at
-             FROM watch_history WHERE anime_id = ?1",
-        )?;
-
-        let history = stmt
-            .query_row([anime_id], |row| {
-                Ok(WatchHistory {
-                    anime_id: row.get(0)?,
-                    provider: row.get(1)?,
-                    title: row.get(2)?,
-                    cover_url: row.get(3)?,
-                    episode_number: row.get(4)?,
-                    episode_title: row.get(5)?,
-                    position_seconds: row.get(6)?,
-                    total_seconds: row.get(7)?,
-                    updated_at: row
-                        .get::<_, String>(8)?
-                        .parse()
-                        .unwrap_or_else(|_| Utc::now()),
+    pub fn cached_image(&self, url: &str) -> Result<Option<Vec<u8>>> {
+        self.with(|conn| {
+            let data = conn
+                .query_row("SELECT data FROM image_cache WHERE id = ?1", [url], |row| {
+                    row.get(0)
                 })
-            })
-            .ok();
-
-        Ok(history)
+                .optional()?;
+            if data.is_some() {
+                conn.execute(
+                    "UPDATE image_cache SET accessed_at = ?1 WHERE id = ?2",
+                    params![Utc::now().to_rfc3339(), url],
+                )?;
+            }
+            Ok(data)
+        })
     }
 
-    pub async fn get_continue_watching(&self, limit: usize) -> Result<Vec<WatchHistory>> {
-        let conn = self.conn.lock().await;
-
-        let mut stmt = conn.prepare(
-            "SELECT anime_id, provider, title, cover_url, episode_number, episode_title,
-                    position_seconds, total_seconds, updated_at
-             FROM watch_history 
-             ORDER BY updated_at DESC
-             LIMIT ?1",
-        )?;
-
-        let histories: Vec<WatchHistory> = stmt
-            .query_map([limit], |row| {
-                Ok(WatchHistory {
-                    anime_id: row.get(0)?,
-                    provider: row.get(1)?,
-                    title: row.get(2)?,
-                    cover_url: row.get(3)?,
-                    episode_number: row.get(4)?,
-                    episode_title: row.get(5)?,
-                    position_seconds: row.get(6)?,
-                    total_seconds: row.get(7)?,
-                    updated_at: row
-                        .get::<_, String>(8)?
-                        .parse()
-                        .unwrap_or_else(|_| Utc::now()),
-                })
-            })?
-            .collect::<Result<_, _>>()?;
-
-        Ok(histories)
-    }
-
-    pub async fn remove_from_continue_watching(&self, anime_id: &str) -> Result<()> {
-        let conn = self.conn.lock().await;
-
-        conn.execute(
-            "DELETE FROM watch_history WHERE anime_id = ?1",
-            params![anime_id],
-        )?;
-
-        Ok(())
-    }
-
-    pub async fn cache_image(&self, id: &str, url: &str, data: &[u8]) -> Result<()> {
-        let conn = self.conn.lock().await;
-
-        conn.execute(
-            "INSERT OR REPLACE INTO image_cache (id, url, data, accessed_at)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![id, url, data, Utc::now().to_rfc3339(),],
-        )?;
-
-        Ok(())
-    }
-
-    pub async fn get_cached_image(&self, id: &str) -> Result<Option<ImageCache>> {
-        let conn = self.conn.lock().await;
-
-        let mut stmt =
-            conn.prepare("SELECT id, url, data, accessed_at FROM image_cache WHERE id = ?1")?;
-
-        let cache = stmt
-            .query_row([id], |row| {
-                Ok(ImageCache {
-                    id: row.get(0)?,
-                    url: row.get(1)?,
-                    data: row.get(2)?,
-                    accessed_at: row
-                        .get::<_, String>(3)?
-                        .parse()
-                        .unwrap_or_else(|_| Utc::now()),
-                })
-            })
-            .ok();
-
-        // Update access time
-        if cache.is_some() {
+    pub fn cache_image(&self, url: &str, data: &[u8]) -> Result<()> {
+        self.with(|conn| {
             conn.execute(
-                "UPDATE image_cache SET accessed_at = ?1 WHERE id = ?2",
-                params![Utc::now().to_rfc3339(), id],
-            )?;
+                "INSERT OR REPLACE INTO image_cache (id, url, data, accessed_at) VALUES (?1, ?1, ?2, ?3)",
+                params![url, data, Utc::now().to_rfc3339()],
+            )
+            .map(drop)
+        })
+    }
+
+    /// Drops the least recently used posters once the cache passes `megabytes`.
+    pub fn prune_images(&self, megabytes: u64) -> Result<()> {
+        self.with(|conn| {
+            let size: i64 = conn.query_row("SELECT COALESCE(SUM(LENGTH(data)), 0) FROM image_cache", [], |row| row.get(0))?;
+            let limit = (megabytes * 1024 * 1024) as i64;
+            if size > limit {
+                let average: i64 = conn.query_row("SELECT COALESCE(AVG(LENGTH(data)), 1) FROM image_cache", [], |row| row.get::<_, f64>(0).map(|a| a.max(1.0) as i64))?;
+                let excess = (size - limit) / average + 1;
+                conn.execute("DELETE FROM image_cache WHERE id IN (SELECT id FROM image_cache ORDER BY accessed_at ASC LIMIT ?1)", [excess])?;
+            }
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(key: &str, minutes_ago: i64) -> History {
+        History {
+            key: key.into(),
+            provider: "Miruro".into(),
+            title: "Frieren".into(),
+            cover_url: "https://c".into(),
+            episode: 3,
+            position: 600,
+            duration: 1400,
+            updated_at: Utc::now() - chrono::Duration::minutes(minutes_ago),
         }
-
-        Ok(cache)
     }
 
-    pub async fn cleanup_old_images(&self, max_size_mb: usize) -> Result<()> {
-        let conn = self.conn.lock().await;
+    #[test]
+    fn history_watched_and_favourites() {
+        let db = Database::in_memory().unwrap();
+        db.save_history(&entry("Miruro:a", 10)).unwrap();
+        db.save_history(&entry("Miruro:b", 1)).unwrap();
+        let history = db.history(10).unwrap();
+        assert_eq!(
+            history.iter().map(|h| h.key.as_str()).collect::<Vec<_>>(),
+            ["Miruro:b", "Miruro:a"]
+        );
+        assert_eq!(history[0].anime().id, "b");
+        assert!(history[0].resumable());
+        db.remove_history("Miruro:b").unwrap();
+        assert_eq!(db.history(10).unwrap().len(), 1);
 
-        // Calculate current cache size
-        let size_mb: f64 = conn.query_row(
-            "SELECT COALESCE(SUM(LENGTH(data)), 0) / (1024.0 * 1024.0) FROM image_cache",
-            [],
-            |row| row.get(0),
-        )?;
+        db.set_watched("Miruro:a", 1, true).unwrap();
+        db.set_watched("Miruro:a", 2, true).unwrap();
+        db.set_watched("Miruro:a", 1, false).unwrap();
+        assert_eq!(db.watched("Miruro:a").unwrap(), [2]);
 
-        if size_mb > max_size_mb as f64 {
-            // Delete oldest entries until under limit
-            let to_delete = ((size_mb - max_size_mb as f64) / 0.5) as i64;
-
-            conn.execute(
-                "DELETE FROM image_cache WHERE id IN (
-                    SELECT id FROM image_cache ORDER BY accessed_at ASC LIMIT ?1
-                )",
-                [to_delete],
-            )?;
-        }
-
-        Ok(())
+        let anime = history[1].anime();
+        db.set_favorite(&anime, true).unwrap();
+        assert!(db.is_favorite(&key(&anime)).unwrap());
+        assert_eq!(db.favorites(5).unwrap(), std::slice::from_ref(&anime));
+        db.set_favorite(&anime, false).unwrap();
+        assert!(db.favorites(5).unwrap().is_empty());
     }
 
-    pub async fn cache_metadata(&self, metadata: &crate::metadata::AniListMetadata) -> Result<()> {
-        let conn = self.conn.lock().await;
-
-        conn.execute(
-            "INSERT OR REPLACE INTO metadata_cache 
-             (anilist_id, title, description, rating, cover_url, genres, episode_count, cached_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                metadata.anilist_id,
-                metadata.title,
-                metadata.description.as_ref().unwrap_or(&String::new()),
-                metadata.rating.unwrap_or(0),
-                metadata.cover_url.as_ref().unwrap_or(&String::new()),
-                serde_json::to_string(&metadata.genres)?,
-                metadata.episode_count.unwrap_or(0),
-                metadata.cached_at.to_rfc3339(),
-            ],
-        )?;
-
-        Ok(())
-    }
-
-    pub async fn get_cached_metadata(
-        &self,
-        anilist_id: i64,
-    ) -> Result<Option<crate::metadata::AniListMetadata>> {
-        let conn = self.conn.lock().await;
-
-        let mut stmt = conn.prepare(
-            "SELECT anilist_id, title, description, rating, cover_url, genres, episode_count, cached_at
-             FROM metadata_cache WHERE anilist_id = ?1"
-        )?;
-
-        let metadata = stmt
-            .query_row([anilist_id], |row| {
-                let genres_str: String = row.get(5)?;
-                let genres: Vec<String> = serde_json::from_str(&genres_str).unwrap_or_default();
-
-                Ok(crate::metadata::AniListMetadata {
-                    anilist_id: row.get(0)?,
-                    title: row.get(1)?,
-                    description: row.get(2)?,
-                    rating: row.get(3)?,
-                    cover_url: row.get(4)?,
-                    genres,
-                    episode_count: row.get(6)?,
-                    cached_at: row
-                        .get::<_, String>(7)?
-                        .parse()
-                        .unwrap_or_else(|_| Utc::now()),
-                })
-            })
-            .ok();
-
-        Ok(metadata)
-    }
-
-    pub async fn save_favorite(
-        &self,
-        anime_id: &str,
-        provider: &str,
-        title: &str,
-        cover_url: &str,
-    ) -> Result<()> {
-        let conn = self.conn.lock().await;
-
-        conn.execute(
-            "INSERT OR REPLACE INTO favorites 
-             (anime_id, provider, title, cover_url, added_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                anime_id,
-                provider,
-                title,
-                cover_url,
-                Utc::now().to_rfc3339(),
-            ],
-        )?;
-
-        Ok(())
-    }
-
-    pub async fn remove_favorite(&self, anime_id: &str) -> Result<()> {
-        let conn = self.conn.lock().await;
-
-        conn.execute(
-            "DELETE FROM favorites WHERE anime_id = ?1",
-            params![anime_id],
-        )?;
-
-        Ok(())
-    }
-
-    pub async fn is_favorite(&self, anime_id: &str) -> Result<bool> {
-        let conn = self.conn.lock().await;
-
-        let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM favorites WHERE anime_id = ?1",
-            params![anime_id],
-            |row| row.get(0),
-        )?;
-
-        Ok(count > 0)
-    }
-
-    pub async fn get_favorites(
-        &self,
-        limit: usize,
-    ) -> Result<Vec<(String, String, String, String)>> {
-        let conn = self.conn.lock().await;
-
-        let mut stmt = conn.prepare(
-            "SELECT anime_id, provider, title, cover_url
-             FROM favorites 
-             ORDER BY added_at DESC
-             LIMIT ?1",
-        )?;
-
-        let favorites: Vec<(String, String, String, String)> = stmt
-            .query_map([limit], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })?
-            .collect::<Result<_, _>>()?;
-
-        Ok(favorites)
-    }
-
-    pub async fn save_update_info(&self, version: &str, show_notification: bool) -> Result<()> {
-        let conn = self.conn.lock().await;
-        conn.execute(
-            "INSERT OR REPLACE INTO update_info (id, latest_version, checked_at, show_notification)
-             VALUES (1, ?1, ?2, ?3)",
-            params![version, Utc::now().to_rfc3339(), show_notification as i32],
-        )?;
-        Ok(())
-    }
-
-    pub async fn get_update_info(&self) -> Result<Option<UpdateInfo>> {
-        let conn = self.conn.lock().await;
-        let mut stmt = conn.prepare(
-            "SELECT latest_version, checked_at, show_notification FROM update_info WHERE id = 1",
-        )?;
-
-        let info = stmt
-            .query_row([], |row| {
-                Ok(UpdateInfo {
-                    latest_version: row.get(0)?,
-                    checked_at: row
-                        .get::<_, String>(1)?
-                        .parse()
-                        .unwrap_or_else(|_| Utc::now()),
-                    show_notification: row.get::<_, i32>(2)? != 0,
-                })
-            })
-            .ok();
-
-        Ok(info)
-    }
-
-    pub async fn clear_update_notification(&self) -> Result<()> {
-        let conn = self.conn.lock().await;
-        conn.execute(
-            "UPDATE update_info SET show_notification = 0 WHERE id = 1",
-            [],
-        )?;
-        Ok(())
-    }
-
-    fn default_db_path() -> Result<PathBuf> {
-        let proj_dirs = ProjectDirs::from("com", "ani-tui", "ani-tui")
-            .context("Failed to determine data directory")?;
-        Ok(proj_dirs.data_dir().join("history.db"))
+    #[test]
+    fn image_cache_prunes_oldest() {
+        let db = Database::in_memory().unwrap();
+        db.cache_image("https://a", &vec![1; 600 * 1024]).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        db.cache_image("https://b", &vec![2; 600 * 1024]).unwrap();
+        assert_eq!(db.cached_image("https://b").unwrap().unwrap()[0], 2);
+        db.prune_images(1).unwrap();
+        assert!(db.cached_image("https://a").unwrap().is_none());
+        assert!(db.cached_image("https://b").unwrap().is_some());
     }
 }

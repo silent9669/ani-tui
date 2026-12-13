@@ -1,17 +1,16 @@
-//! Terminal interface.
+//! The terminal interface.
 //!
-//! `app` holds the state and reacts to messages from background tasks,
-//! `input` maps keys to actions, `playback` starts videos and `screens` draw.
+//! `app` holds state and reacts to messages from background tasks, `keys`
+//! maps keys to actions, `playback` finds streams, `draw` draws.
 
 mod app;
-mod images;
-mod input;
-mod intro;
-mod library;
+mod draw;
+mod keys;
 mod playback;
-mod screens;
+mod posters;
+mod settings;
 mod setup;
-mod theme;
+pub mod theme;
 
 pub use app::App;
 

@@ -1,24 +1,19 @@
-//! Application state. Background tasks report back through `Msg`.
+//! The application: its state, the messages background work sends back,
+//! and the event loop. Screens only draw what is here.
 
-use super::images::Covers;
-use super::intro;
-use super::library::{self, Title};
 use super::playback::{self, Job, Resolved};
-use super::screens;
+use super::posters::{self, Covers};
 use super::setup::Setup;
 use super::theme::Theme;
-use crate::config::{Config, PlayerMode, SubtitleLanguage};
-use crate::db::{Database, WatchHistory};
-use crate::metadata::{AniListMetadata, MetadataCache};
-use crate::player::{PlayRequest, Player, PlayerEvent};
-use crate::providers::{Anime, Episode, Language, ProviderRegistry};
-use crate::update::UpdateChecker;
+use crate::anilist::{AniList, Info};
+use crate::config::{Config, PlayerMode, Posters};
+use crate::db::{self, Database, History};
+use crate::library::{self, normalize, Title};
+use crate::player::{self, video, PlayRequest, PlayerEvent};
+use crate::providers::{Anime, Episode, Language, Registry};
 use anyhow::Result;
 use image::DynamicImage;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
-use ratatui::crossterm::execute;
-use ratatui::crossterm::terminal::{enable_raw_mode, EnterAlternateScreen};
-use ratatui::layout::Rect;
 use ratatui::DefaultTerminal;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -26,49 +21,57 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
-const SEARCH_PAUSE: Duration = Duration::from_millis(450);
-const FOCUS_PAUSE: Duration = Duration::from_millis(300);
-const SOURCE_TIMEOUT: Duration = Duration::from_secs(15);
-const STATUS_TIME: Duration = Duration::from_secs(6);
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(20);
+/// Seconds before the next episode starts by itself.
+pub const UP_NEXT_SECONDS: u64 = 8;
 
 pub enum Msg {
-    SearchResults {
+    Searched {
         generation: u64,
-        source: String,
+        provider: String,
         result: Result<Vec<Anime>, String>,
     },
-    /// The same show found on other sources.
-    Alternates(Vec<Anime>),
+    /// More sources for the show page, found by name.
+    Found {
+        name: String,
+        results: Vec<Anime>,
+    },
+    FindingDone {
+        name: String,
+    },
     Episodes {
-        anime: Box<Anime>,
+        key: String,
         result: Result<Vec<Episode>, String>,
+    },
+    Info {
+        name: String,
+        info: Option<Info>,
+    },
+    Catalog {
+        kind: RowKind,
+        result: Result<Vec<Info>, String>,
     },
     Cover {
         url: String,
         image: Option<DynamicImage>,
     },
-    Info {
-        name: String,
-        info: Box<Option<AniListMetadata>>,
-    },
     Resolved {
         job: u64,
-        result: Box<Result<Resolved, String>>,
+        result: Result<Resolved, String>,
     },
-    Opened {
+    WindowFailed {
         job: u64,
-        result: Result<(), String>,
+        error: String,
     },
     Player {
         job: u64,
         event: PlayerEvent,
     },
     Update(String),
-    /// The self-update finished, with the version installed or why it failed.
-    Updated(Result<String, String>),
+    Installed(Result<String, String>),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Home,
     Search,
@@ -77,24 +80,11 @@ pub enum Screen {
     Setup,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Overlay {
     Help,
     Log,
-    /// The source picker, with each source's languages listed.
     Sources,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum HomeTab {
-    Continue,
-    Favorites,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Filter {
-    All,
-    Only(Language),
 }
 
 pub enum Load<T> {
@@ -103,1109 +93,1288 @@ pub enum Load<T> {
     Failed(String),
 }
 
+pub struct Toast {
+    pub text: String,
+    pub error: bool,
+    pub at: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RowKind {
+    Continue,
+    MyList,
+    Trending,
+    Popular,
+}
+
+impl RowKind {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Continue => "Continue Watching",
+            Self::MyList => "My List",
+            Self::Trending => "Trending Now",
+            Self::Popular => "Popular on AniList",
+        }
+    }
+}
+
+/// Something on a row of the home screen.
+#[derive(Debug, Clone)]
+pub enum Card {
+    History(History),
+    Saved(Anime),
+    Catalog(Info),
+}
+
+impl Card {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::History(entry) => &entry.title,
+            Self::Saved(anime) => &anime.title,
+            Self::Catalog(info) => &info.title,
+        }
+    }
+
+    pub fn cover(&self) -> &str {
+        match self {
+            Self::History(entry) => &entry.cover_url,
+            Self::Saved(anime) => &anime.cover_url,
+            Self::Catalog(info) => info.cover.as_deref().unwrap_or_default(),
+        }
+    }
+
+    pub fn title(&self) -> Title {
+        match self {
+            Self::History(entry) => Title::single(entry.anime()),
+            Self::Saved(anime) => Title::single(anime.clone()),
+            Self::Catalog(info) => Title::named(&info.title, info.romaji.iter().cloned().collect()),
+        }
+    }
+}
+
+pub struct Row {
+    pub kind: RowKind,
+    pub cards: Vec<Card>,
+    pub cursor: usize,
+    pub loading: bool,
+}
+
+#[derive(Default)]
+pub struct Home {
+    pub rows: Vec<Row>,
+    pub row: usize,
+    /// The viewer moved between rows; until then the first row is selected.
+    pub moved: bool,
+}
+
+impl Home {
+    /// Rows with something in them, or still loading.
+    pub fn visible(&self) -> Vec<usize> {
+        (0..self.rows.len())
+            .filter(|&i| self.rows[i].loading || !self.rows[i].cards.is_empty())
+            .collect()
+    }
+
+    pub fn selected(&self) -> Option<&Card> {
+        let row = self.rows.get(self.row)?;
+        row.cards.get(row.cursor)
+    }
+}
+
 #[derive(Default)]
 pub struct Search {
     pub query: String,
-    /// The query the current results belong to.
-    pub sent: String,
-    pub generation: u64,
-    pub waiting: usize,
-    pub edited: Option<Instant>,
+    pub editing: bool,
+    /// Only shows with this language; all when unset.
+    pub filter: Option<Language>,
     pub titles: Vec<Title>,
-    pub selected: usize,
+    /// Sources still searching.
+    pub pending: usize,
+    pub generation: u64,
+    pub cursor: usize,
+    pub failures: Vec<String>,
+    /// The query the results are for.
+    pub searched: String,
 }
 
 pub struct Show {
     pub title: Title,
+    /// Index into `title.sources`.
     pub source: usize,
+    /// Episode lists by `provider:id`.
     pub episodes: HashMap<String, Load<Vec<Episode>>>,
     pub cursor: usize,
-    /// Digits typed to jump to an episode.
-    pub jump: String,
     pub watched: HashSet<u32>,
-    pub history: Option<WatchHistory>,
+    pub history: Option<History>,
     pub favorite: bool,
-    /// Episode to start as soon as its list arrives.
-    pub play_when_loaded: Option<u32>,
-    /// Set once the cursor has been placed for the current list.
-    pub placed: bool,
+    /// Still looking for the show on other sources.
+    pub finding: bool,
+    pub play_when_loaded: bool,
 }
 
 impl Show {
-    pub fn anime(&self) -> &Anime {
-        &self.title.sources[self.source]
+    pub fn anime(&self) -> Option<&Anime> {
+        self.title.sources.get(self.source)
     }
 
-    pub fn list(&self) -> &[Episode] {
-        match self.episodes.get(&self.anime().provider) {
+    pub fn list(&self) -> Option<&Load<Vec<Episode>>> {
+        self.episodes.get(&db::key(self.anime()?))
+    }
+
+    pub fn ready(&self) -> &[Episode] {
+        match self.list() {
             Some(Load::Ready(list)) => list,
             _ => &[],
         }
+    }
+
+    /// The episode to resume, or the first one not watched.
+    pub fn next_up(&self) -> Option<u32> {
+        let list = self.ready();
+        if let Some(history) = &self.history {
+            if history.resumable() {
+                return Some(history.episode);
+            }
+            if let Some(next) = list.iter().find(|e| e.number > history.episode) {
+                return Some(next.number);
+            }
+        }
+        list.iter()
+            .find(|e| !self.watched.contains(&e.number))
+            .or(list.first())
+            .map(|e| e.number)
     }
 }
 
 pub struct Playing {
     pub job: u64,
-    pub anime: Anime,
-    pub episode: Episode,
-    pub position: u64,
-    pub duration: u64,
+    pub title: Title,
+    pub anime: Option<Anime>,
+    pub episode: u32,
+    pub position: f64,
+    pub duration: f64,
+    pub terminal: bool,
+    /// Found a stream; the player is open.
     pub started: bool,
-    start_time: Option<u64>,
-    /// Sources still worth trying if this one does not play.
-    remaining: Vec<Anime>,
+    pub cover: String,
+}
+
+pub struct UpNext {
+    pub title: Title,
+    pub episode: u32,
+    pub at: Instant,
 }
 
 pub struct App {
-    pub(super) config: Config,
+    pub config: Config,
     config_path: Option<PathBuf>,
-    pub(super) db: Arc<Database>,
-    pub(super) registry: ProviderRegistry,
-    metadata: MetadataCache,
-    tx: UnboundedSender<Msg>,
+    pub registry: Registry,
+    pub db: Arc<Database>,
+    anilist: AniList,
+    pub tx: UnboundedSender<Msg>,
     rx: UnboundedReceiver<Msg>,
-
-    pub(super) theme: Theme,
-    pub(super) screen: Screen,
-    /// Where leaving a show or the settings returns to.
-    pub(super) back: Screen,
-    pub(super) overlay: Option<Overlay>,
-    pub(super) home_tab: HomeTab,
-    pub(super) history: Vec<WatchHistory>,
-    pub(super) favorites: Vec<Anime>,
-    pub(super) home_selected: usize,
-    pub(super) search: Search,
-    pub(super) filter: Filter,
-    pub(super) show: Option<Show>,
-    pub(super) settings_row: usize,
-    pub(super) columns: usize,
-    pub(super) playing: Option<Playing>,
-    pub(super) terminal_request: Option<PlayRequest>,
-    job: u64,
-
-    pub(super) setup: Option<Setup>,
-    /// Set to open the terminal setup from the event loop.
-    pub(super) setup_requested: bool,
-    /// mpv output to show a test video with.
-    pub(super) video_test: Option<String>,
-    /// The row the source picker is on.
-    pub(super) source_picked: usize,
-    /// The startup splash, while it lasts.
-    intro: Option<intro::Intro>,
-    /// A newer release found by the startup check.
-    pub(super) update: Option<String>,
-    /// Set when a new poster style may need the terminal's answer.
-    ask_terminal: bool,
-    /// Old graphics stay on screen until it is cleared.
-    pub(super) clear_screen: bool,
-
-    pub(super) covers: Covers,
-    pub(super) info: HashMap<String, Option<AniListMetadata>>,
-    focus: (String, Instant),
-    pub(super) status: Option<(String, Instant)>,
-    pub(super) log: Vec<String>,
-    pub(super) quit: bool,
-    pub(super) ticks: usize,
+    pub theme: Theme,
+    pub screen: Screen,
+    /// Where Esc on the show page returns to.
+    pub came_from: Screen,
+    pub home: Home,
+    pub search: Search,
+    pub show: Option<Show>,
+    pub settings_cursor: usize,
+    /// Cards per row in the search grid and tiles per row of episodes, as
+    /// last drawn; moving up and down steps by these.
+    pub search_columns: usize,
+    pub episode_columns: usize,
+    /// Digits typed on the show page, to jump to an episode.
+    pub typed: Option<(String, Instant)>,
+    pub setup: Option<Setup>,
+    pub info: HashMap<String, Option<Info>>,
+    info_pending: HashSet<String>,
+    pub covers: Covers,
+    pub playing: Option<Playing>,
+    /// The episode that just ended, for finding the next one.
+    last_played: Option<Playing>,
+    pub up_next: Option<UpNext>,
+    pub toast: Option<Toast>,
+    pub overlay: Option<Overlay>,
+    pub overlay_cursor: usize,
+    pub log: Vec<String>,
+    pub update: Option<String>,
+    pub tick: u64,
+    pub splash: Option<Instant>,
+    pub quit: bool,
+    next_job: u64,
+    /// Work that needs the terminal itself, done between frames.
+    pub terminal_play: Option<PlayRequest>,
+    pub video_test: bool,
+    pub wipe: bool,
+    pub mpv: Option<player::MpvInfo>,
+    /// Ask the terminal what it can draw before the next frame.
+    pub ask_terminal: bool,
 }
 
 impl App {
-    pub async fn new(config: Config, db: Arc<Database>) -> Result<Self> {
+    pub fn new(config: Config, db: Arc<Database>, registry: Registry) -> Self {
         let (tx, rx) = unbounded_channel();
+        let theme = Theme::new(&config.ui);
+        let mut covers = Covers::new(db.clone(), tx.clone());
+        covers.set_mode(config.ui.posters);
         let mut app = Self {
-            theme: Theme::new(&config.ui),
-            registry: ProviderRegistry::new(&config),
-            metadata: MetadataCache::new(db.clone()),
-            covers: Covers::new(db.clone(), tx.clone()),
+            screen: if config.ui.setup_done {
+                Screen::Home
+            } else {
+                Screen::Setup
+            },
             config,
-            config_path: Config::get_config_path().ok(),
+            config_path: None,
+            registry,
             db,
+            anilist: AniList::new(),
             tx,
             rx,
-            screen: Screen::Home,
-            back: Screen::Home,
-            overlay: None,
-            home_tab: HomeTab::Continue,
-            history: Vec::new(),
-            favorites: Vec::new(),
-            home_selected: 0,
+            theme,
+            came_from: Screen::Home,
+            home: Home::default(),
             search: Search::default(),
-            filter: Filter::All,
             show: None,
-            settings_row: 0,
-            columns: 1,
-            playing: None,
-            terminal_request: None,
-            job: 0,
+            settings_cursor: 0,
+            search_columns: 1,
+            episode_columns: 1,
+            typed: None,
             setup: None,
-            setup_requested: false,
-            video_test: None,
-            source_picked: 0,
-            intro: Some(intro::Intro::new()),
-            update: None,
-            ask_terminal: false,
-            clear_screen: false,
             info: HashMap::new(),
-            focus: (String::new(), Instant::now()),
-            status: None,
+            info_pending: HashSet::new(),
+            covers,
+            playing: None,
+            last_played: None,
+            up_next: None,
+            toast: None,
+            overlay: None,
+            overlay_cursor: 0,
             log: Vec::new(),
+            update: None,
+            tick: 0,
+            splash: Some(Instant::now()),
             quit: false,
-            ticks: 0,
+            next_job: 0,
+            terminal_play: None,
+            video_test: false,
+            wipe: false,
+            mpv: None,
+            ask_terminal: true,
         };
-        let (posters, color) = (app.config.ui.posters(), app.theme.truecolor);
-        app.covers.set_mode(posters, color, false, None);
-        app.load_library().await;
-        // With nothing to resume, searching is the only thing to do.
-        if app.history.is_empty() && app.favorites.is_empty() {
-            app.screen = Screen::Search;
+        if app.screen == Screen::Setup {
+            app.setup = Some(Setup::new());
         }
-        Ok(app)
+        app.refresh_home();
+        app
     }
 
-    /// Where settings changes are written.
+    #[cfg(test)]
+    pub fn rx_for_tests(&mut self) -> &mut UnboundedReceiver<Msg> {
+        &mut self.rx
+    }
+
     pub fn set_config_path(&mut self, path: PathBuf) {
         self.config_path = Some(path);
     }
 
-    /// Shows the terminal setup again on start.
-    pub fn request_setup(&mut self) {
-        self.setup_requested = true;
+    pub fn save_config(&mut self) {
+        let path = self.config_path.clone().or_else(|| Config::path().ok());
+        if let Some(path) = path {
+            if let Err(error) = self.config.save_to(&path) {
+                self.error(format!("Could not save settings: {error:#}"));
+            }
+        }
+        self.theme = Theme::new(&self.config.ui);
     }
 
-    /// Downloads and installs the newer release the check found. The result
-    /// arrives as a message, and a restart runs the new binary.
-    pub(super) fn update_now(&mut self) {
-        let Some(version) = self.update.clone() else {
-            return;
-        };
-        self.say(format!("Downloading ani-tui {version}..."));
-        let tx = self.tx.clone();
-        tokio::task::spawn_blocking(move || {
-            let result =
-                crate::update::UpdateChecker::self_update().map_err(|error| format!("{error:#}"));
-            let _ = tx.send(Msg::Updated(result));
+    /// Applies new source switches.
+    pub fn reload_sources(&mut self) {
+        self.registry = Registry::new(&self.config.sources);
+    }
+
+    pub fn notify(&mut self, text: impl Into<String>) {
+        self.toast = Some(Toast {
+            text: text.into(),
+            error: false,
+            at: Instant::now(),
         });
     }
 
-    pub fn set_initial_search(&mut self, query: String) {
+    pub fn error(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        tracing::warn!("{text}");
+        self.log.push(format!(
+            "{} {text}",
+            chrono::Local::now().format("%H:%M:%S")
+        ));
+        self.toast = Some(Toast {
+            text,
+            error: true,
+            at: Instant::now(),
+        });
+    }
+
+    pub fn start_search_with(&mut self, query: String) {
         self.screen = Screen::Search;
         self.search.query = query;
-        self.start_search();
+        self.submit_search();
     }
 
-    pub async fn run(&mut self) -> Result<()> {
-        let mut terminal = ratatui::init();
-        keep_screen_on_background_panics();
-        if !self.config.ui.setup_done {
-            self.setup_requested = true;
-        }
-        if !self.setup_requested {
-            let (posters, color) = (self.config.ui.posters(), self.theme.truecolor);
-            let outputs = Player::terminal_outputs(self.config.player.command.as_deref());
-            self.covers
-                .set_mode(posters, color, true, outputs.as_deref());
-        }
-        self.check_for_update();
-        let result = self.event_loop(&mut terminal).await;
-        ratatui::restore();
-        result
-    }
+    // ----- home -----
 
-    async fn event_loop(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
-        while !self.quit {
-            self.drain().await;
-            self.tick();
-            if self.intro.is_some() {
-                // The splash: drawn alone, any key ends it, nothing runs while
-                // it is up. The setup waits so it is not asked over the logo.
-                let version = crate::update::CURRENT_VERSION;
-                let (accent, dim) = (self.theme.heading(), self.theme.dim());
-                terminal.draw(|frame| intro::draw(accent, dim, version, frame))?;
-                let pressed = event::poll(Duration::from_millis(60))?
-                    && matches!(
-                        event::read()?,
-                        Event::Key(key) if key.kind != KeyEventKind::Release
-                    );
-                let timed_out = !pressed && self.intro.as_mut().is_some_and(|i| !i.tick());
-                if pressed || timed_out {
-                    self.intro = None;
-                    self.clear_screen = true;
-                }
-                continue;
-            }
-            if std::mem::take(&mut self.setup_requested) {
-                let outputs = Player::terminal_outputs(self.config.player.command.as_deref());
-                let detected = self.covers.detect(outputs.as_deref());
-                let environment = self.covers.environment();
-                self.start_setup(detected, outputs, environment);
-            }
-            if std::mem::take(&mut self.ask_terminal) {
-                let (posters, color) = (self.config.ui.posters(), self.theme.truecolor);
-                let outputs = Player::terminal_outputs(self.config.player.command.as_deref());
-                self.covers
-                    .set_mode(posters, color, true, outputs.as_deref());
-            }
-            if std::mem::take(&mut self.clear_screen) {
-                self.wipe(terminal)?;
-            }
-            terminal.draw(|frame| screens::draw(self, frame))?;
-            if event::poll(Duration::from_millis(60))? {
-                match event::read()? {
-                    // Windows also reports key releases.
-                    Event::Key(key) if key.kind != KeyEventKind::Release => {
-                        self.on_key(key).await;
-                    }
-                    _ => {}
-                }
-            }
-            if let Some(request) = self.terminal_request.take() {
-                self.play_in_terminal(terminal, request).await?;
-            }
-            if let Some(output) = self.video_test.take() {
-                let command = self.config.player.command.clone();
-                let result =
-                    self.hand_over(terminal, || Player::test_video(command.as_deref(), &output))?;
-                self.video_tested(result);
-            }
-        }
-        Ok(())
-    }
-
-    async fn drain(&mut self) {
-        while let Ok(msg) = self.rx.try_recv() {
-            self.on_msg(msg).await;
-        }
-    }
-
-    /// Waits for one background message; false if none came in time.
-    #[cfg(test)]
-    pub(super) async fn receive(&mut self, wait: Duration) -> bool {
-        match tokio::time::timeout(wait, self.rx.recv()).await {
-            Ok(Some(msg)) => {
-                self.on_msg(msg).await;
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Hands the screen to mpv and takes it back when it exits.
-    async fn play_in_terminal(
-        &mut self,
-        terminal: &mut DefaultTerminal,
-        request: PlayRequest,
-    ) -> Result<()> {
-        let Some(job) = self.playing.as_ref().map(|playing| playing.job) else {
-            return Ok(());
+    pub fn refresh_home(&mut self) {
+        let keep = |home: &Home, kind: RowKind| {
+            home.rows
+                .iter()
+                .find(|r| r.kind == kind)
+                .map(|r| (r.cursor, r.cards.clone(), r.loading))
         };
-        let tx = self.tx.clone();
-        // mpv never falls back from a video output that starts but draws
-        // badly, so the only output used is one the setup played and asked
-        // about. Guessing here showed some terminals a frozen or blocky video.
-        let output = self
-            .config
-            .player
-            .terminal_video
-            .clone()
-            .unwrap_or_else(|| self.covers.video_output().to_string());
-        let result = self.hand_over(terminal, || {
-            Player::play_in_terminal(&request, &output, move |event| {
-                let _ = tx.send(Msg::Player { job, event });
-            })
-        })?;
-        self.on_msg(Msg::Opened { job, result }).await;
-        Ok(())
-    }
-
-    /// Lends the screen to another program.
-    fn hand_over(
-        &mut self,
-        terminal: &mut DefaultTerminal,
-        program: impl FnOnce() -> Result<()>,
-    ) -> Result<Result<(), String>> {
-        ratatui::restore();
-        let result = program();
-        // `ratatui::init` again would stack another panic hook.
-        enable_raw_mode()?;
-        execute!(std::io::stdout(), EnterAlternateScreen)?;
-        self.wipe(terminal)?;
-        Ok(result.map_err(|error| format!("{error:#}")))
-    }
-
-    /// Clears the screen and draws everything again. `Terminal::clear` is not
-    /// used: it asks for the cursor position, and hangs if the image detection
-    /// that got no answer is still reading input and takes the reply.
-    fn wipe(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
-        let size = terminal.size()?;
-        terminal.resize(Rect::new(0, 0, size.width, size.height))?;
-        self.covers.redraw();
-        if let Some(setup) = self.setup.as_mut() {
-            setup.card.redraw();
+        let mut history = self.db.history(30).unwrap_or_default();
+        // One card per show, however many sources were used.
+        let mut seen = HashSet::new();
+        history.retain(|entry| seen.insert(normalize(&entry.title)));
+        let favorites = self.db.favorites(50).unwrap_or_default();
+        let catalog = |home: &Home, kind| keep(home, kind).unwrap_or((0, Vec::new(), true));
+        let (trending, popular) = (
+            catalog(&self.home, RowKind::Trending),
+            catalog(&self.home, RowKind::Popular),
+        );
+        let cursor = |kind| keep(&self.home, kind).map_or(0, |(c, ..)| c);
+        let rows = vec![
+            Row {
+                kind: RowKind::Continue,
+                cursor: cursor(RowKind::Continue),
+                cards: history.into_iter().map(Card::History).collect(),
+                loading: false,
+            },
+            Row {
+                kind: RowKind::MyList,
+                cursor: cursor(RowKind::MyList),
+                cards: favorites.into_iter().map(Card::Saved).collect(),
+                loading: false,
+            },
+            Row {
+                kind: RowKind::Trending,
+                cursor: trending.0,
+                cards: trending.1,
+                loading: trending.2,
+            },
+            Row {
+                kind: RowKind::Popular,
+                cursor: popular.0,
+                cards: popular.1,
+                loading: popular.2,
+            },
+        ];
+        let selected_kind = self
+            .home
+            .rows
+            .get(self.home.row)
+            .map(|r| r.kind)
+            .filter(|_| self.home.moved);
+        self.home.rows = rows;
+        for row in &mut self.home.rows {
+            row.cursor = row.cursor.min(row.cards.len().saturating_sub(1));
         }
-        Ok(())
+        let visible = self.home.visible();
+        self.home.row = selected_kind
+            .and_then(|kind| self.home.rows.iter().position(|r| r.kind == kind))
+            .filter(|i| visible.contains(i))
+            .or(visible.first().copied())
+            .unwrap_or(0);
     }
 
-    fn check_for_update(&self) {
-        let tx = self.tx.clone();
-        tokio::spawn(async move {
-            if let Ok(Some(update)) = UpdateChecker::new().check().await {
-                if update.has_update {
-                    let _ = tx.send(Msg::Update(update.latest_version));
-                }
+    pub fn load_catalog(&mut self) {
+        for kind in [RowKind::Trending, RowKind::Popular] {
+            if let Some(row) = self.home.rows.iter_mut().find(|r| r.kind == kind) {
+                row.loading = true;
             }
-        });
-    }
-
-    /// Delayed work: searching while typing and describing the focused show.
-    pub(super) fn tick(&mut self) {
-        self.ticks = self.ticks.wrapping_add(1);
-        if self
-            .search
-            .edited
-            .is_some_and(|edited| edited.elapsed() >= SEARCH_PAUSE)
-        {
-            self.start_search();
-        }
-        if self
-            .status
-            .as_ref()
-            .is_some_and(|(_, since)| since.elapsed() >= STATUS_TIME)
-        {
-            self.status = None;
-        }
-
-        let Some(name) = self.focused_title().map(|title| title.name.clone()) else {
-            return;
-        };
-        if self.focus.0 != name {
-            self.focus = (name, Instant::now());
-        } else if self.focus.1.elapsed() >= FOCUS_PAUSE && !self.info.contains_key(&name) {
-            self.info.insert(name.clone(), None);
-            let (metadata, tx) = (self.metadata.clone(), self.tx.clone());
+            let (anilist, tx) = (self.anilist.clone(), self.tx.clone());
             tokio::spawn(async move {
-                let wanted = library::normalize(&name);
-                let info = metadata
-                    .search_and_cache(&name)
-                    .await
-                    .ok()
-                    .and_then(|found| {
-                        let exact = found
-                            .iter()
-                            .position(|info| library::normalize(&info.title) == wanted)
-                            .unwrap_or(0);
-                        found.into_iter().nth(exact)
-                    });
-                let _ = tx.send(Msg::Info {
-                    name,
-                    info: Box::new(info),
+                let result = match kind {
+                    RowKind::Trending => anilist.trending().await,
+                    _ => anilist.popular().await,
+                };
+                let _ = tx.send(Msg::Catalog {
+                    kind,
+                    result: result.map_err(|e| format!("{e:#}")),
                 });
             });
         }
     }
 
-    fn focused_title(&self) -> Option<&Title> {
-        match self.screen {
-            Screen::Search => self.visible().get(self.search.selected).copied(),
-            Screen::Show => self.show.as_ref().map(|show| &show.title),
-            _ => None,
-        }
+    // ----- show details -----
+
+    /// AniList details for a show, fetched once and remembered.
+    pub fn info_for(&self, name: &str) -> Option<&Info> {
+        self.info.get(&normalize(name)).and_then(Option::as_ref)
     }
 
-    pub(super) fn say(&mut self, message: impl Into<String>) {
-        self.status = Some((message.into(), Instant::now()));
-    }
-
-    pub(super) fn report(&mut self, message: impl Into<String>) {
-        let message = message.into();
-        self.log.push(format!(
-            "{} {message}",
-            chrono::Local::now().format("%H:%M:%S")
-        ));
-        self.say(message);
-    }
-
-    // Library
-
-    pub(super) async fn load_library(&mut self) {
-        let history = self.db.get_continue_watching(50).await.unwrap_or_default();
-        // The same show watched on two sources is listed once, newest first.
-        let mut seen = HashSet::new();
-        self.history = history
-            .into_iter()
-            .filter(|entry| seen.insert(library::normalize(&entry.title)))
-            .collect();
-        self.favorites = self
-            .db
-            .get_favorites(200)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(key, provider, title, cover_url)| {
-                anime_from_saved(&key, provider, title, cover_url)
-            })
-            .collect();
-        let count = self.home_len();
-        self.home_selected = self.home_selected.min(count.saturating_sub(1));
-    }
-
-    pub(super) fn home_len(&self) -> usize {
-        match self.home_tab {
-            HomeTab::Continue => self.history.len(),
-            HomeTab::Favorites => self.favorites.len(),
-        }
-    }
-
-    // Search
-
-    pub(super) fn start_search(&mut self) {
-        self.search.edited = None;
-        let query = self.search.query.trim().to_string();
-        if query == self.search.sent || query.chars().count() < 2 {
+    pub fn request_info(&mut self, name: &str, anilist_id: Option<i64>) {
+        let key = normalize(name);
+        if key.is_empty() || self.info.contains_key(&key) || !self.info_pending.insert(key) {
             return;
         }
-        self.search.sent = query.clone();
+        let (anilist, tx, name) = (self.anilist.clone(), self.tx.clone(), name.to_string());
+        tokio::spawn(async move {
+            let found = match anilist_id {
+                Some(id) => anilist.by_id(id).await,
+                None => anilist.lookup(&name).await,
+            };
+            let _ = tx.send(Msg::Info {
+                name,
+                info: found.ok().flatten(),
+            });
+        });
+    }
+
+    /// A show's poster: the source's, or AniList's when the source has none.
+    pub fn poster(&self, name: &str, own: &str) -> String {
+        if !own.is_empty() {
+            return own.to_string();
+        }
+        self.info_for(name)
+            .and_then(|info| info.cover.clone())
+            .unwrap_or_default()
+    }
+
+    // ----- search -----
+
+    pub fn submit_search(&mut self) {
+        let query = self.search.query.trim().to_string();
+        self.search.editing = false;
+        if query.is_empty() {
+            return;
+        }
         self.search.generation += 1;
         self.search.titles.clear();
-        self.search.selected = 0;
-        let generation = self.search.generation;
-        self.search.waiting = self.registry.list_providers().len();
-        for provider in self.registry.list_providers().to_vec() {
-            let (query, tx) = (query.clone(), self.tx.clone());
+        self.search.failures.clear();
+        self.search.cursor = 0;
+        self.search.searched = query.clone();
+        self.search.pending = self.registry.all().len();
+        if self.search.pending == 0 {
+            self.error("Every source is turned off; turn some on in Settings");
+        }
+        for provider in self.registry.all().to_vec() {
+            let (tx, query, generation) = (self.tx.clone(), query.clone(), self.search.generation);
             tokio::spawn(async move {
-                let result = search_source(provider.as_ref(), &query).await;
-                let _ = tx.send(Msg::SearchResults {
+                let result =
+                    match tokio::time::timeout(SEARCH_TIMEOUT, provider.search(&query)).await {
+                        Ok(result) => result.map_err(|e| format!("{e:#}")),
+                        Err(_) => Err("timed out".to_string()),
+                    };
+                let _ = tx.send(Msg::Searched {
                     generation,
-                    source: provider.name().to_string(),
+                    provider: provider.name().to_string(),
                     result,
                 });
             });
         }
     }
 
-    pub(super) fn source_names(&self) -> Vec<String> {
-        self.registry
-            .list_providers()
-            .iter()
-            .map(|provider| provider.name().to_string())
-            .collect()
-    }
-
-    pub(super) fn languages(&self, title: &Title) -> Vec<Language> {
-        [Language::English, Language::Vietnamese]
+    /// Search results that match the query and the language filter.
+    pub fn results(&self) -> Vec<&Title> {
+        let filter = self.search.filter;
+        library::relevant(&self.search.titles, &self.search.searched)
             .into_iter()
-            .filter(|language| {
-                title
-                    .sources
-                    .iter()
-                    .any(|anime| self.speaks(anime, *language))
+            .filter(|title| {
+                filter.is_none_or(|language| {
+                    title
+                        .sources
+                        .iter()
+                        .any(|a| self.registry.languages_of(&a.provider).contains(&language))
+                })
             })
             .collect()
     }
 
-    fn speaks(&self, anime: &Anime, language: Language) -> bool {
-        self.registry
-            .get_provider(&anime.provider)
-            .is_some_and(|provider| provider.languages().contains(&language))
-    }
+    // ----- show page -----
 
-    /// Every language a source can serve this show in, for the picker to show.
-    pub fn speaks_languages(&self, anime: &Anime) -> Vec<Language> {
-        [Language::English, Language::Vietnamese]
-            .into_iter()
-            .filter(|language| self.speaks(anime, *language))
-            .collect()
-    }
-
-    /// Search results that pass the language filter.
-    pub(super) fn visible(&self) -> Vec<&Title> {
-        library::relevant(&self.search.titles, &self.search.sent)
-            .into_iter()
-            .filter(|title| match self.filter {
-                Filter::All => true,
-                Filter::Only(language) => self.languages(title).contains(&language),
-            })
-            .collect()
-    }
-
-    // Shows
-
-    fn preferred_language(&self) -> Language {
-        match (self.filter, self.config.player.subtitles) {
-            (Filter::Only(language), _) => language,
-            (_, SubtitleLanguage::Vietnamese) => Language::Vietnamese,
-            _ => Language::English,
-        }
-    }
-
-    pub(super) async fn open_show(&mut self, title: Title, source: Option<String>) {
-        let preferred = self.preferred_language();
-        let source = source
-            .and_then(|name| title.sources.iter().position(|a| a.provider == name))
-            .or_else(|| {
-                title
-                    .sources
-                    .iter()
-                    .position(|anime| self.speaks(anime, preferred))
-            })
-            .unwrap_or(0);
-        if self.screen != Screen::Show {
-            self.back = self.screen;
-        }
-        self.screen = Screen::Show;
-        self.show = Some(Show {
+    pub fn open(&mut self, title: Title) {
+        self.came_from = if self.screen == Screen::Show {
+            self.came_from
+        } else {
+            self.screen
+        };
+        let mut show = Show {
             title,
-            source,
+            source: 0,
             episodes: HashMap::new(),
             cursor: 0,
-            jump: String::new(),
             watched: HashSet::new(),
             history: None,
             favorite: false,
-            play_when_loaded: None,
-            placed: false,
+            finding: true,
+            play_when_loaded: false,
+        };
+        self.order_sources(&mut show.title);
+        // Continue where the show was last watched, on the same source.
+        let histories = self.db.history(200).unwrap_or_default();
+        show.history = histories.into_iter().find(|h| {
+            show.title.sources.iter().any(|a| db::key(a) == h.key)
+                || normalize(&h.title) == normalize(&show.title.name)
         });
-        self.load_marks().await;
-        self.load_episodes();
-    }
-
-    /// Watched episodes, resume position and favourite state from the database.
-    pub(super) async fn load_marks(&mut self) {
-        let Some(show) = self.show.as_mut() else {
-            return;
-        };
-        let name = library::normalize(&show.title.name);
-        show.watched.clear();
-        show.favorite = false;
-        for anime in &show.title.sources {
-            let key = key_of(anime);
-            show.watched
-                .extend(self.db.watched_episodes(&key).await.unwrap_or_default());
-            show.favorite |= self.db.is_favorite(&key).await.unwrap_or(false);
+        if let Some(history) = &show.history {
+            if !show.title.sources.iter().any(|a| db::key(a) == history.key) {
+                show.title.sources.insert(0, history.anime());
+            }
+            show.source = show
+                .title
+                .sources
+                .iter()
+                .position(|a| db::key(a) == history.key)
+                .unwrap_or(0);
         }
-        show.history = self
-            .history
-            .iter()
-            .find(|entry| {
-                library::normalize(&entry.title) == name
-                    || show
-                        .title
-                        .sources
-                        .iter()
-                        .any(|a| key_of(a) == entry.anime_id)
-            })
-            .cloned();
+        self.request_info(&show.title.name, show.title.anilist_id());
+        self.screen = Screen::Show;
+        self.overlay = None;
+        self.find_more_sources(&show.title);
+        self.show = Some(show);
+        self.select_source(self.show.as_ref().map_or(0, |s| s.source));
     }
 
-    pub(super) fn load_episodes(&mut self) {
+    fn order_sources(&self, title: &mut Title) {
+        let order = self.registry.names();
+        title.sources.retain(|a| order.contains(&a.provider));
+        title
+            .sources
+            .sort_by_key(|a| order.iter().position(|n| *n == a.provider));
+    }
+
+    /// Searches every source that does not have the show yet, by its names.
+    fn find_more_sources(&self, title: &Title) {
+        let have: HashSet<String> = title.sources.iter().map(|a| a.provider.clone()).collect();
+        let mut names = vec![title.name.clone()];
+        names.extend(title.aliases.iter().cloned());
+        names.extend(title.sources.iter().filter_map(|a| a.alt_title.clone()));
+        names.dedup_by_key(|n| normalize(n));
+        let probe = title.clone();
+        let providers: Vec<_> = self
+            .registry
+            .all()
+            .iter()
+            .filter(|p| !have.contains(p.name()))
+            .cloned()
+            .collect();
+        let (tx, show) = (self.tx.clone(), title.name.clone());
+        tokio::spawn(async move {
+            let searches = providers.into_iter().map(|provider| {
+                let (names, probe, tx, show) =
+                    (names.clone(), probe.clone(), tx.clone(), show.clone());
+                async move {
+                    for name in names.iter().take(2) {
+                        let Ok(Ok(results)) =
+                            tokio::time::timeout(SEARCH_TIMEOUT, provider.search(name)).await
+                        else {
+                            continue;
+                        };
+                        let found: Vec<Anime> = results
+                            .into_iter()
+                            .filter(|a| probe.matches(a))
+                            .take(1)
+                            .collect();
+                        if !found.is_empty() {
+                            let _ = tx.send(Msg::Found {
+                                name: show.clone(),
+                                results: found,
+                            });
+                            return;
+                        }
+                    }
+                }
+            });
+            futures_join_all(searches).await;
+            let _ = tx.send(Msg::FindingDone { name: show });
+        });
+    }
+
+    pub fn select_source(&mut self, index: usize) {
         let Some(show) = self.show.as_mut() else {
             return;
         };
-        let anime = show.anime().clone();
-        if matches!(
-            show.episodes.get(&anime.provider),
-            Some(Load::Loading | Load::Ready(_))
-        ) {
+        let Some(anime) = show.title.sources.get(index).cloned() else {
+            return;
+        };
+        show.source = index;
+        let key = db::key(&anime);
+        show.watched = self
+            .db
+            .watched(&key)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        show.favorite = show
+            .title
+            .sources
+            .iter()
+            .any(|a| self.db.is_favorite(&db::key(a)).unwrap_or(false));
+        if show.episodes.contains_key(&key) {
             self.place_cursor();
             return;
         }
-        let Some(provider) = self.registry.get_provider(&anime.provider).cloned() else {
-            let message = format!("{} is turned off", anime.provider);
-            show.episodes.insert(anime.provider, Load::Failed(message));
+        show.episodes.insert(key.clone(), Load::Loading);
+        let Some(provider) = self.registry.get(&anime.provider).cloned() else {
+            show.episodes
+                .insert(key, Load::Failed("This source is turned off".into()));
             return;
         };
-        show.episodes.insert(anime.provider.clone(), Load::Loading);
         let tx = self.tx.clone();
         tokio::spawn(async move {
-            let result = match tokio::time::timeout(
-                SOURCE_TIMEOUT,
-                provider.get_episodes(&anime.id),
-            )
-            .await
-            {
-                Ok(result) => result.map_err(|error| format!("{error:#}")),
-                Err(_) => Err("timed out".to_string()),
-            };
-            let _ = tx.send(Msg::Episodes {
-                anime: Box::new(anime),
-                result,
-            });
+            let result =
+                match tokio::time::timeout(SEARCH_TIMEOUT, provider.episodes(&anime.id)).await {
+                    Ok(result) => result.map_err(|e| format!("{e:#}")),
+                    Err(_) => Err("timed out".to_string()),
+                };
+            let _ = tx.send(Msg::Episodes { key, result });
         });
     }
 
-    /// Puts the cursor on the episode to watch next.
+    /// Puts the episode cursor on the episode to watch next.
     fn place_cursor(&mut self) {
+        if let Some(show) = self.show.as_mut() {
+            if let Some(next) = show.next_up() {
+                show.cursor = show
+                    .ready()
+                    .iter()
+                    .position(|e| e.number == next)
+                    .unwrap_or(0);
+            }
+        }
+    }
+
+    pub fn toggle_favorite(&mut self) {
         let Some(show) = self.show.as_mut() else {
             return;
         };
-        let wanted = show.history.as_ref().map(|entry| {
-            let done = show.watched.contains(&entry.episode_number);
-            entry.episode_number + u32::from(done)
-        });
-        let list = show.list();
-        if list.is_empty() {
+        let Some(anime) = show.anime().cloned() else {
             return;
-        }
-        let cursor = wanted
-            .and_then(|number| list.iter().position(|episode| episode.number >= number))
-            .unwrap_or_else(|| if wanted.is_some() { list.len() - 1 } else { 0 });
-        show.cursor = cursor;
-        show.placed = true;
-    }
-
-    /// Looks for a saved show on the other sources so they can be switched to.
-    pub(super) fn find_alternates(&self, anime: &Anime) {
-        let wanted = library::normalize(&anime.title);
-        for provider in self.registry.list_providers().to_vec() {
-            if provider.name() == anime.provider {
-                continue;
+        };
+        show.favorite = !show.favorite;
+        let favorite = show.favorite;
+        if !favorite {
+            for source in &show.title.sources {
+                let _ = self.db.set_favorite(source, false);
             }
-            let (query, wanted, tx) = (anime.title.clone(), wanted.clone(), self.tx.clone());
-            tokio::spawn(async move {
-                let found = search_source(provider.as_ref(), &query)
-                    .await
-                    .unwrap_or_default()
-                    .into_iter()
-                    .find(|found| {
-                        [Some(&found.title), found.alt_title.as_ref()]
-                            .into_iter()
-                            .flatten()
-                            .any(|title| library::normalize(title) == wanted)
-                    });
-                if let Some(found) = found {
-                    let _ = tx.send(Msg::Alternates(vec![found]));
-                }
-            });
         }
+        let mut saved = anime;
+        saved.cover_url = self.poster(&saved.title.clone(), &saved.cover_url);
+        if let Err(error) = self.db.set_favorite(&saved, favorite) {
+            self.error(format!("{error:#}"));
+        }
+        self.notify(if favorite {
+            "Added to My List"
+        } else {
+            "Removed from My List"
+        });
+        self.refresh_home();
     }
 
-    // Playback
+    pub fn toggle_watched(&mut self) {
+        let Some(show) = self.show.as_mut() else {
+            return;
+        };
+        let (Some(anime), Some(episode)) = (
+            show.anime().cloned(),
+            show.ready().get(show.cursor).map(|e| e.number),
+        ) else {
+            return;
+        };
+        let watched = !show.watched.remove(&episode);
+        if watched {
+            show.watched.insert(episode);
+        }
+        let _ = self.db.set_watched(&db::key(&anime), episode, watched);
+    }
 
-    /// Plays the episode under the cursor.
-    pub(super) fn play_selected(&mut self) {
+    // ----- playback -----
+
+    /// Plays an episode of the open show.
+    pub fn play_episode(&mut self, number: u32) {
         let Some(show) = self.show.as_ref() else {
             return;
         };
-        let Some(episode) = show.list().get(show.cursor).cloned() else {
-            return;
-        };
-        let mut sources = vec![show.anime().clone()];
-        sources.extend(
-            show.title
-                .sources
+        let title = show.title.clone();
+        let listed = show.anime().and_then(|anime| {
+            show.ready()
                 .iter()
-                .enumerate()
-                .filter(|(index, _)| *index != show.source)
-                .map(|(_, anime)| anime.clone()),
-        );
-        // Resume a half-watched episode where it stopped.
-        let start_time = show.history.as_ref().and_then(|entry| {
-            let partly = entry.position_seconds > 30
-                && entry.position_seconds * 10 < entry.total_seconds * 9;
-            (entry.episode_number == episode.number && partly).then_some(entry.position_seconds)
+                .find(|e| e.number == number)
+                .map(|e| (anime.provider.clone(), e.clone()))
         });
-        let listed_by = show.anime().provider.clone();
-        self.play(sources, episode, listed_by, start_time);
+        let resume = show
+            .history
+            .as_ref()
+            .filter(|h| h.episode == number && h.resumable())
+            .map(|h| h.position);
+        let sources = rotate(&title.sources, show.source);
+        self.play(title, sources, number, listed, resume);
     }
 
-    /// Resolves `episode` on the first of `sources` that can stream it.
-    /// `listed_by` is the source whose list the episode came from.
-    fn play(
+    pub fn play(
         &mut self,
+        title: Title,
         sources: Vec<Anime>,
-        episode: Episode,
-        listed_by: String,
+        number: u32,
+        listed: Option<(String, Episode)>,
         start_time: Option<u64>,
     ) {
-        let Some(first) = sources.first().cloned() else {
+        if sources.is_empty() {
+            self.error("No source has this show yet");
             return;
-        };
-        self.job += 1;
-        let job = self.job;
+        }
+        self.up_next = None;
+        self.next_job += 1;
+        let job = self.next_job;
+        let terminal = self.config.player.mode == PlayerMode::Terminal;
+        let info = self.info_for(&title.name).cloned();
         self.playing = Some(Playing {
             job,
-            anime: first.clone(),
-            episode: episode.clone(),
-            position: start_time.unwrap_or(0),
-            duration: 0,
+            title: title.clone(),
+            anime: None,
+            episode: number,
+            position: start_time.unwrap_or(0) as f64,
+            duration: 0.0,
+            terminal,
             started: false,
-            start_time,
-            remaining: sources.clone(),
+            cover: self.poster(&title.name, title.cover_url()),
         });
-        self.status = None;
         let work = Job {
             sources,
-            episode,
-            listed_by,
+            number,
+            listed,
             settings: self.config.player.clone(),
             start_time,
+            show_name: title.name.clone(),
+            mal_id: info.as_ref().and_then(|i| i.mal_id),
+            anilist_id: info.map(|i| i.id).or(title.anilist_id()),
         };
         let (registry, tx) = (self.registry.clone(), self.tx.clone());
         tokio::spawn(async move {
             let result = playback::resolve(registry, work)
                 .await
-                .map_err(|error| format!("{error:#}"));
-            let _ = tx.send(Msg::Resolved {
-                job,
-                result: Box::new(result),
-            });
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Msg::Resolved { job, result });
         });
     }
 
-    fn current(&mut self, job: u64) -> Option<&mut Playing> {
-        self.playing.as_mut().filter(|playing| playing.job == job)
-    }
-
-    fn launch(&mut self, job: u64, resolved: Resolved) {
-        let Some(playing) = self.current(job) else {
+    fn on_resolved(&mut self, job: u64, result: Result<Resolved, String>) {
+        let Some(playing) = self.playing.as_mut().filter(|p| p.job == job) else {
             return;
         };
-        let fell_back = (playing.anime.provider != resolved.anime.provider).then(|| {
-            format!(
-                "{} failed, using {}",
-                playing.anime.provider, resolved.anime.provider
-            )
-        });
-        playing.anime = resolved.anime;
-        playing.episode = resolved.episode;
-        let used = playing.anime.provider.clone();
-        playing.remaining.retain(|anime| anime.provider != used);
-        if let Some(message) = fell_back {
-            self.report(message);
+        let resolved = match result {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                self.playing = None;
+                self.error(format!("Could not play: {error}"));
+                return;
+            }
+        };
+        playing.anime = Some(resolved.anime.clone());
+        playing.started = true;
+        // An mpv older than 0.36 has no frames to give; a window still works.
+        let can_draw = self.mpv.as_ref().is_none_or(|mpv| mpv.draws_frames());
+        let terminal = playing.terminal && can_draw;
+        playing.terminal = terminal;
+        self.save_progress();
+        if !can_draw && self.config.player.mode == PlayerMode::Terminal {
+            self.notify(
+                "This mpv cannot draw in the terminal (0.36 or newer can); opening a window",
+            );
         }
-        let request = resolved.request;
-        if self.config.player.mode == PlayerMode::Terminal {
-            self.terminal_request = Some(request);
+        if terminal {
+            self.terminal_play = Some(resolved.request);
             return;
         }
         let tx = self.tx.clone();
         tokio::task::spawn_blocking(move || {
             let events = tx.clone();
-            let result = Player::open_window(&request, move |event| {
+            if let Err(error) = player::open_window(&resolved.request, move |event| {
                 let _ = events.send(Msg::Player { job, event });
-            })
-            .map_err(|error| format!("{error:#}"));
-            let _ = tx.send(Msg::Opened { job, result });
+            }) {
+                let _ = tx.send(Msg::WindowFailed {
+                    job,
+                    error: format!("{error:#}"),
+                });
+            }
         });
     }
 
-    async fn save_progress(&mut self) {
+    /// Plays in the terminal; returns once playback ends.
+    pub fn play_in_terminal(
+        &mut self,
+        terminal: &mut DefaultTerminal,
+        request: PlayRequest,
+    ) -> Result<()> {
+        let Some(job) = self.playing.as_ref().map(|p| p.job) else {
+            return Ok(());
+        };
+        let options = self.video_options();
+        let tx = self.tx.clone();
+        let result = video::play(terminal, &request, &options, move |event| {
+            let _ = tx.send(Msg::Player { job, event });
+        });
+        self.covers.redraw();
+        self.wipe = true;
+        match result {
+            Ok(outcome) => {
+                let (decoded, shown) = (outcome.stats.decoded, outcome.stats.shown);
+                tracing::info!(
+                    "Terminal playback: {decoded} frames decoded, {shown} shown, {:?}",
+                    outcome.stats
+                );
+                if outcome.next {
+                    self.drain_now();
+                    self.finish_playing(false);
+                    self.play_next(false);
+                }
+            }
+            Err(error) => {
+                self.playing = None;
+                self.error(format!("Playback failed: {error:#}"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn video_options(&self) -> video::Options {
+        let output = self
+            .config
+            .player
+            .terminal_video
+            .unwrap_or_else(|| posters::video_for(self.covers.protocol()));
+        video::Options {
+            output,
+            quality: self.config.player.video_quality,
+            cell: self.covers.cell(),
+            truecolor: self.theme.truecolor,
+            compress: self.config.player.kitty_compress,
+            accent: self.theme.accent,
+        }
+    }
+
+    fn on_player(&mut self, job: u64, event: PlayerEvent) {
+        if self.playing.as_ref().is_none_or(|p| p.job != job) {
+            return;
+        }
+        match event {
+            PlayerEvent::Progress { position, duration } => {
+                if let Some(playing) = self.playing.as_mut() {
+                    (playing.position, playing.duration) = (position, duration);
+                }
+                self.save_progress();
+            }
+            PlayerEvent::Closed { finished } => {
+                self.finish_playing(finished);
+                if finished && self.config.player.autoplay_next {
+                    self.play_next(true);
+                }
+            }
+        }
+    }
+
+    fn save_progress(&mut self) {
         let Some(playing) = self.playing.as_ref() else {
             return;
         };
-        let history = WatchHistory {
-            anime_id: key_of(&playing.anime),
-            provider: playing.anime.provider.clone(),
-            title: playing.anime.title.clone(),
-            cover_url: playing.anime.cover_url.clone(),
-            episode_number: playing.episode.number,
-            episode_title: playing.episode.title.clone(),
-            position_seconds: playing.position,
-            total_seconds: playing.duration,
-            updated_at: chrono::Utc::now(),
-        };
-        if let Err(error) = self.db.save_watch_history(&history).await {
-            self.report(format!("Could not save history: {error:#}"));
-        }
-    }
-
-    async fn on_player(&mut self, job: u64, event: PlayerEvent) {
-        let Some(playing) = self.current(job) else {
+        let Some(anime) = playing.anime.as_ref() else {
             return;
         };
-        match event {
-            PlayerEvent::Progress { position, duration } => {
-                playing.position = position as u64;
-                playing.duration = duration as u64;
-                self.save_progress().await;
-            }
-            PlayerEvent::Closed { finished } => {
-                let done = finished
-                    || (playing.duration > 0 && playing.position * 10 >= playing.duration * 9);
-                let (key, number) = (key_of(&playing.anime), playing.episode.number);
-                self.playing = None;
-                if done {
-                    let _ = self.db.mark_watched(&key, number).await;
-                }
-                self.load_library().await;
-                self.load_marks().await;
-                if finished && self.config.player.autoplay_next {
-                    self.play_after(number);
-                }
-            }
+        let entry = History {
+            key: db::key(anime),
+            provider: anime.provider.clone(),
+            title: playing.title.name.clone(),
+            cover_url: playing.cover.clone(),
+            episode: playing.episode,
+            position: playing.position as u64,
+            duration: playing.duration as u64,
+            updated_at: chrono::Utc::now(),
+        };
+        if let Err(error) = self.db.save_history(&entry) {
+            tracing::warn!("Could not save progress: {error:#}");
         }
     }
 
-    /// Plays the episode following `number` in the open show.
-    pub(super) fn play_after(&mut self, number: u32) -> bool {
-        let Some(show) = self.show.as_mut() else {
-            return false;
+    /// Records how far the episode got and forgets it is playing.
+    fn finish_playing(&mut self, finished: bool) {
+        let Some(playing) = self.playing.as_ref() else {
+            return;
         };
-        let Some(next) = show
-            .list()
-            .iter()
-            .position(|episode| episode.number > number)
-        else {
-            return false;
-        };
-        show.cursor = next;
-        self.play_selected();
-        true
+        let watched =
+            finished || (playing.duration > 0.0 && playing.position >= playing.duration * 0.9);
+        if let (true, Some(anime)) = (watched, playing.anime.as_ref()) {
+            let _ = self.db.set_watched(&db::key(anime), playing.episode, true);
+        }
+        self.save_progress();
+        let playing = self.playing.take();
+        if let (Some(show), Some(playing)) = (self.show.as_mut(), playing.as_ref()) {
+            if watched {
+                show.watched.insert(playing.episode);
+            }
+            show.history = self
+                .db
+                .history(200)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|h| playing.anime.as_ref().is_some_and(|a| db::key(a) == h.key));
+        }
+        self.last_played = playing;
+        self.refresh_home();
+        self.place_cursor();
     }
 
-    // Messages
+    /// The episode after the one that just played: now, or after a countdown.
+    fn play_next(&mut self, countdown: bool) {
+        let Some(last) = self.last_played.take() else {
+            return;
+        };
+        let episodes = self
+            .show
+            .as_ref()
+            .filter(|s| s.title.name == last.title.name)
+            .map(|s| s.ready().to_vec())
+            .unwrap_or_default();
+        let next = episodes
+            .iter()
+            .find(|e| e.number > last.episode)
+            .map(|e| e.number);
+        let next = match (next, episodes.is_empty()) {
+            (Some(next), _) => next,
+            // The list is not open; trust the source to have the next one.
+            (None, true) => last.episode + 1,
+            (None, false) => {
+                self.notify("That was the last episode");
+                return;
+            }
+        };
+        if countdown {
+            self.up_next = Some(UpNext {
+                title: last.title,
+                episode: next,
+                at: Instant::now(),
+            });
+        } else {
+            self.start_up_next(last.title, next, last.anime);
+        }
+    }
 
-    pub(super) async fn on_msg(&mut self, msg: Msg) {
+    pub fn start_up_next(&mut self, title: Title, episode: u32, used: Option<Anime>) {
+        let mut sources = title.sources.clone();
+        if let Some(used) = used {
+            sources.retain(|a| a.provider != used.provider);
+            sources.insert(0, used);
+        }
+        self.play(title, sources, episode, None, None);
+    }
+
+    pub fn accept_up_next(&mut self) {
+        if let Some(up) = self.up_next.take() {
+            let used = self.show.as_ref().and_then(|s| s.anime().cloned());
+            self.start_up_next(up.title, up.episode, used);
+        }
+    }
+
+    pub fn stop_playing(&mut self) {
+        if self.playing.as_ref().is_some_and(|p| !p.started) {
+            self.playing = None;
+            self.notify("Cancelled");
+        }
+    }
+
+    // ----- updates -----
+
+    fn check_for_update(&self) {
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            if let Ok(Some(version)) = crate::update::check().await {
+                let _ = tx.send(Msg::Update(version));
+            }
+        });
+    }
+
+    pub fn install_update(&mut self) {
+        if self.update.is_none() {
+            return;
+        }
+        if let Some(command) = crate::update::Install::detect().command() {
+            self.notify(format!("Run: {command}"));
+            return;
+        }
+        self.notify("Downloading the update…");
+        let tx = self.tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let _ = tx.send(Msg::Installed(
+                crate::update::install(false).map_err(|e| format!("{e:#}")),
+            ));
+        });
+    }
+
+    // ----- messages -----
+
+    fn drain_now(&mut self) {
+        while let Ok(msg) = self.rx.try_recv() {
+            self.on_msg(msg);
+        }
+    }
+
+    pub fn on_msg(&mut self, msg: Msg) {
         match msg {
-            Msg::SearchResults {
+            Msg::Searched {
                 generation,
-                source,
+                provider,
                 result,
             } => {
                 if generation != self.search.generation {
                     return;
                 }
-                self.search.waiting = self.search.waiting.saturating_sub(1);
+                self.search.pending = self.search.pending.saturating_sub(1);
                 match result {
-                    Ok(found) => {
-                        // Keep the highlighted show highlighted while results arrive.
-                        let kept = (self.search.selected > 0)
-                            .then(|| {
-                                self.visible()
-                                    .get(self.search.selected)
-                                    .map(|title| title.name.clone())
-                            })
-                            .flatten();
-                        let order = self.source_names();
-                        library::merge(&mut self.search.titles, found, &order);
-                        library::rank(&mut self.search.titles, &self.search.sent);
-                        if let Some(name) = kept {
-                            self.search.selected = self
-                                .visible()
-                                .iter()
-                                .position(|title| title.name == name)
-                                .unwrap_or(0);
-                        }
+                    Ok(results) => {
+                        library::merge(&mut self.search.titles, results, &self.registry.names());
+                        library::rank(&mut self.search.titles, &self.search.searched);
                     }
-                    Err(error) => self.log.push(format!("{source} search: {error}")),
+                    Err(error) => {
+                        tracing::warn!("{provider}: {error}");
+                        self.search.failures.push(format!("{provider}: {error}"));
+                    }
                 }
             }
-            Msg::Alternates(found) => {
-                let order = self.source_names();
+            Msg::Found { name, results } => {
+                let order = self.registry.names();
+                if let Some(show) = self.show.as_mut().filter(|s| s.title.name == name) {
+                    let current = show.anime().map(db::key);
+                    for anime in results {
+                        if !show
+                            .title
+                            .sources
+                            .iter()
+                            .any(|a| a.provider == anime.provider)
+                        {
+                            show.title.sources.push(anime);
+                        }
+                    }
+                    let history_key = show.history.as_ref().map(|h| h.key.clone());
+                    show.title.sources.sort_by_key(|a| {
+                        (
+                            Some(db::key(a)) != history_key,
+                            order.iter().position(|n| *n == a.provider),
+                        )
+                    });
+                    match current {
+                        Some(current) => {
+                            show.source = show
+                                .title
+                                .sources
+                                .iter()
+                                .position(|a| db::key(a) == current)
+                                .unwrap_or(0)
+                        }
+                        None => {
+                            self.select_source(0);
+                        }
+                    }
+                }
+            }
+            Msg::FindingDone { name } => {
+                if let Some(show) = self.show.as_mut().filter(|s| s.title.name == name) {
+                    show.finding = false;
+                }
+            }
+            Msg::Episodes { key, result } => {
                 let Some(show) = self.show.as_mut() else {
                     return;
                 };
-                let name = library::normalize(&show.title.name);
-                let current = show.anime().provider.clone();
-                for anime in found {
-                    let same = [Some(&anime.title), anime.alt_title.as_ref()]
-                        .into_iter()
-                        .flatten()
-                        .any(|title| library::normalize(title) == name);
-                    let known = show
-                        .title
-                        .sources
-                        .iter()
-                        .any(|a| a.provider == anime.provider);
-                    if same && !known {
-                        show.title.sources.push(anime);
-                    }
-                }
-                show.title
-                    .sources
-                    .sort_by_key(|a| order.iter().position(|name| *name == a.provider));
-                show.source = show
-                    .title
-                    .sources
-                    .iter()
-                    .position(|a| a.provider == current)
-                    .unwrap_or(0);
-                self.load_marks().await;
-            }
-            Msg::Episodes { anime, result } => self.on_episodes(*anime, result),
-            Msg::Cover { url, image } => self.covers.loaded(url, image),
-            Msg::Info { name, info } => {
-                self.info.insert(name, *info);
-            }
-            Msg::Resolved { job, result } => match *result {
-                Ok(resolved) => self.launch(job, resolved),
-                Err(error) => {
-                    if self.current(job).is_some() {
-                        self.playing = None;
-                        self.report(format!("Cannot play: {error}"));
-                    }
-                }
-            },
-            Msg::Opened { job, result } => {
-                let Some(playing) = self.current(job) else {
+                let failed = result.is_err();
+                show.episodes.insert(
+                    key.clone(),
+                    match result {
+                        Ok(list) if list.is_empty() => Load::Failed("No episodes".into()),
+                        Ok(list) => Load::Ready(list),
+                        Err(error) => Load::Failed(error),
+                    },
+                );
+                let current = show.anime().map(db::key) == Some(key);
+                if !current {
                     return;
-                };
-                match result {
-                    Ok(()) => {
-                        playing.started = true;
-                        self.save_progress().await;
-                        self.load_library().await;
-                        self.load_marks().await;
+                }
+                // Try the next source when this one cannot list episodes.
+                if failed || show.ready().is_empty() {
+                    if let Some(next) = (show.source + 1..show.title.sources.len()).find(|i| {
+                        !show
+                            .episodes
+                            .contains_key(&db::key(&show.title.sources[*i]))
+                    }) {
+                        self.select_source(next);
+                        return;
                     }
-                    Err(error) => {
-                        let (sources, episode, start) = (
-                            std::mem::take(&mut playing.remaining),
-                            playing.episode.clone(),
-                            playing.start_time,
-                        );
-                        self.playing = None;
-                        self.report(error);
-                        // Try the same episode number on the next source.
-                        if !sources.is_empty() {
-                            self.play(sources, episode, String::new(), start);
-                        }
+                }
+                self.place_cursor();
+                if let Some(show) = self
+                    .show
+                    .as_mut()
+                    .filter(|s| s.play_when_loaded && !s.ready().is_empty())
+                {
+                    show.play_when_loaded = false;
+                    if let Some(next) = show.next_up() {
+                        self.play_episode(next);
                     }
                 }
             }
-            Msg::Player { job, event } => self.on_player(job, event).await,
-            Msg::Update(version) => {
-                self.update = Some(version.clone());
-                self.say(format!(
-                    "ani-tui {version} is available · u updates now · d dismisses"
-                ));
+            Msg::Info { name, info } => {
+                let key = normalize(&name);
+                self.info_pending.remove(&key);
+                if let Some(info) = &info {
+                    // The same details under the show's other names.
+                    for alias in std::iter::once(&info.title).chain(info.romaji.iter()) {
+                        self.info
+                            .entry(normalize(alias))
+                            .or_insert_with(|| Some(info.clone()));
+                    }
+                }
+                self.info.insert(key, info);
             }
-            Msg::Updated(result) => match result {
+            Msg::Catalog { kind, result } => {
+                let error = result.as_ref().err().cloned();
+                if let Some(row) = self.home.rows.iter_mut().find(|r| r.kind == kind) {
+                    row.loading = false;
+                    if let Ok(list) = result {
+                        for info in &list {
+                            self.info.insert(normalize(&info.title), Some(info.clone()));
+                        }
+                        row.cards = list.into_iter().map(Card::Catalog).collect();
+                        row.cursor = row.cursor.min(row.cards.len().saturating_sub(1));
+                    }
+                }
+                if let Some(error) = error {
+                    tracing::warn!("AniList: {error}");
+                }
+                let visible = self.home.visible();
+                if !visible.is_empty() && (!self.home.moved || !visible.contains(&self.home.row)) {
+                    self.home.row = visible[0];
+                }
+            }
+            Msg::Cover { url, image } => self.covers.loaded(url, image),
+            Msg::Resolved { job, result } => self.on_resolved(job, result),
+            Msg::WindowFailed { job, error } => {
+                if self.playing.as_ref().is_some_and(|p| p.job == job) {
+                    self.playing = None;
+                    self.error(error);
+                }
+            }
+            Msg::Player { job, event } => self.on_player(job, event),
+            Msg::Update(version) => self.update = Some(version),
+            Msg::Installed(result) => match result {
                 Ok(version) => {
                     self.update = None;
-                    self.say(format!(
-                        "ani-tui {version} installed · restart ani-tui to use it"
-                    ));
+                    self.notify(format!("Updated to {version}; restart ani-tui to use it"));
                 }
-                Err(error) => self.report(format!("Update failed: {error}")),
+                Err(error) => self.error(error),
             },
         }
     }
 
-    fn on_episodes(&mut self, anime: Anime, result: Result<Vec<Episode>, String>) {
-        let Some(show) = self.show.as_mut() else {
-            return;
-        };
-        if !show
-            .title
-            .sources
-            .iter()
-            .any(|a| a.provider == anime.provider && a.id == anime.id)
+    pub fn on_tick(&mut self) {
+        self.tick = self.tick.wrapping_add(1);
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|t| t.at.elapsed() > Duration::from_secs(if t.error { 6 } else { 3 }))
         {
-            return;
+            self.toast = None;
         }
-        let current = show.anime().provider == anime.provider;
-        let load = match result {
-            Ok(mut list) if !list.is_empty() => {
-                list.sort_by_key(|episode| episode.number);
-                Load::Ready(list)
-            }
-            Ok(_) => Load::Failed("No episodes".to_string()),
-            Err(error) => Load::Failed(error),
-        };
-        let failure = match &load {
-            Load::Failed(error) => Some(error.clone()),
+        if self
+            .up_next
+            .as_ref()
+            .is_some_and(|u| u.at.elapsed() >= Duration::from_secs(UP_NEXT_SECONDS))
+        {
+            self.accept_up_next();
+        }
+        // Details for whatever is focused.
+        let focused = match self.screen {
+            Screen::Home => self.home.selected().map(|card| {
+                (
+                    card.name().to_string(),
+                    match card {
+                        Card::History(_) | Card::Saved(_) => None,
+                        Card::Catalog(info) => Some(info.id),
+                    },
+                )
+            }),
+            Screen::Search => self
+                .results()
+                .get(self.search.cursor)
+                .map(|t| (t.name.clone(), t.anilist_id())),
             _ => None,
         };
-        show.episodes.insert(anime.provider.clone(), load);
-        if !current {
-            return;
-        }
-        if let Some(error) = failure {
-            // Move on to a source that has not been tried yet.
-            let next = show
-                .title
-                .sources
-                .iter()
-                .position(|a| !show.episodes.contains_key(&a.provider));
-            if let Some(next) = next {
-                show.source = next;
-                self.load_episodes();
-            }
-            self.report(format!("{}: {error}", anime.provider));
-            return;
-        }
-        let wanted = show.play_when_loaded.take();
-        self.place_cursor();
-        if let (Some(number), Some(show)) = (wanted, self.show.as_mut()) {
-            if let Some(index) = show.list().iter().position(|e| e.number == number) {
-                show.cursor = index;
-                self.play_selected();
-            }
+        if let Some((name, id)) = focused {
+            self.request_info(&name, id);
         }
     }
 
-    // Settings
+    // ----- loop -----
 
-    pub(super) fn apply_settings(&mut self) {
-        self.registry = ProviderRegistry::new(&self.config);
-        self.theme = Theme::new(&self.config.ui);
-        let (posters, color) = (self.config.ui.posters(), self.theme.truecolor);
-        // Old graphics would stay behind after a change of poster style.
-        self.clear_screen |= posters != self.covers.mode();
-        self.covers.set_mode(posters, color, false, None);
-        // The event loop asks the terminal; tests have none to ask.
-        self.ask_terminal = true;
-        // Results depend on which sources are on.
-        self.search.sent.clear();
-        self.save_config();
+    pub async fn run(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+        self.check_for_update();
+        self.load_catalog();
+        while !self.quit {
+            self.step(terminal)?;
+            tokio::task::yield_now().await;
+        }
+        Ok(())
     }
 
-    pub(super) fn save_config(&mut self) {
-        if let Some(path) = self.config_path.clone() {
-            if let Err(error) = self.config.save_to(&path) {
-                self.report(format!("Could not save settings: {error:#}"));
+    fn step(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+        self.drain_now();
+        if std::mem::take(&mut self.ask_terminal) && self.config.ui.posters != Posters::Off {
+            self.covers.detect();
+            self.covers.set_mode(self.config.ui.posters);
+        }
+        if std::mem::take(&mut self.wipe) {
+            video::wipe(terminal)?;
+        }
+        terminal.draw(|frame| super::draw::draw(self, frame))?;
+        if self.mpv.is_none() {
+            self.mpv = Some(
+                player::MpvInfo::detect(self.config.player.command.as_deref()).unwrap_or_default(),
+            );
+        }
+        if event::poll(Duration::from_millis(50))? {
+            match event::read()? {
+                // Windows also reports key releases.
+                Event::Key(key) if key.kind != KeyEventKind::Release => self.on_key(key),
+                Event::Resize(..) => self.covers.redraw(),
+                Event::Paste(text) => self.on_paste(&text),
+                _ => {}
             }
         }
-    }
-}
-
-/// Only a panic on the UI thread should restore the terminal; one in a
-/// background task must not wipe the screen.
-fn keep_screen_on_background_panics() {
-    let ui = std::thread::current().id();
-    let restore = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        if std::thread::current().id() == ui {
-            restore(info);
-        } else {
-            tracing::error!("{info}");
+        self.on_tick();
+        if let Some(request) = self.terminal_play.take() {
+            self.play_in_terminal(terminal, request)?;
         }
-    }));
-}
-
-async fn search_source(
-    provider: &dyn crate::providers::AnimeProvider,
-    query: &str,
-) -> Result<Vec<Anime>, String> {
-    match tokio::time::timeout(SOURCE_TIMEOUT, provider.search(query)).await {
-        Ok(result) => result.map_err(|error| format!("{error:#}")),
-        Err(_) => Err("timed out".to_string()),
+        if std::mem::take(&mut self.video_test) {
+            self.run_video_test(terminal);
+        }
+        Ok(())
     }
 }
 
-/// The database key for a show on one source.
-pub(super) fn key_of(anime: &Anime) -> String {
-    format!("{}:{}", anime.provider, anime.id)
+/// `list` starting at `first`, then the rest in order.
+fn rotate(list: &[Anime], first: usize) -> Vec<Anime> {
+    let mut out: Vec<Anime> = list.get(first).cloned().into_iter().collect();
+    out.extend(
+        list.iter()
+            .enumerate()
+            .filter(|(i, _)| *i != first)
+            .map(|(_, a)| a.clone()),
+    );
+    out
 }
 
-/// Rebuilds a show from a history or favourite row.
-pub(super) fn anime_from_saved(
-    key: &str,
-    provider: String,
-    title: String,
-    cover_url: String,
-) -> Anime {
-    let id = key
-        .strip_prefix(&format!("{provider}:"))
-        .unwrap_or(key)
-        .to_string();
-    Anime {
-        id,
-        provider,
-        title,
-        alt_title: None,
-        cover_url,
-        language: Language::English,
-        total_episodes: None,
-        synopsis: None,
-        anilist_id: None,
+async fn futures_join_all<F: std::future::Future<Output = ()> + Send + 'static>(
+    futures: impl IntoIterator<Item = F>,
+) {
+    let handles: Vec<_> = futures.into_iter().map(tokio::spawn).collect();
+    for handle in handles {
+        let _ = handle.await;
     }
 }

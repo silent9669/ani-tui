@@ -34,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "ani-tui"
-version = "4.3.0"
+version = "5.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -54,11 +54,11 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
- "thiserror 1.0.69",
  "tokio",
  "toml",
  "tracing",
  "tracing-subscriber",
+ "unicode-width",
  "url",
 ]
 

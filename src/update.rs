@@ -1,191 +1,112 @@
+//! New releases on GitHub, and installing them over this binary.
+
 use anyhow::{Context, Result};
 use semver::Version;
-use std::env;
+use std::time::Duration;
 
-pub const REPO_OWNER: &str = "silent9669";
-pub const REPO_NAME: &str = "ani-tui";
-pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-#[derive(Debug, Clone)]
-pub struct UpdateCheckResult {
-    pub current_version: String,
-    pub latest_version: String,
-    pub has_update: bool,
-    pub release_url: String,
-}
+const OWNER: &str = "silent9669";
+const REPO: &str = "ani-tui";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum InstallMethod {
+pub enum Install {
     Homebrew,
     Scoop,
     Binary,
 }
 
-pub struct UpdateChecker {
-    client: reqwest::Client,
+impl Install {
+    pub fn detect() -> Self {
+        let Ok(exe) = std::env::current_exe() else {
+            return Self::Binary;
+        };
+        let path = exe.display().to_string().replace('\\', "/").to_lowercase();
+        let brew = std::env::var("HOMEBREW_PREFIX")
+            .ok()
+            .map(|p| p.to_lowercase());
+        if path.contains("/cellar/")
+            || path.contains("/homebrew/")
+            || path.contains("linuxbrew")
+            || brew.is_some_and(|p| path.starts_with(&p))
+        {
+            Self::Homebrew
+        } else if path.contains("/scoop/") {
+            Self::Scoop
+        } else {
+            Self::Binary
+        }
+    }
+
+    /// What to run instead of updating in place.
+    pub fn command(self) -> Option<&'static str> {
+        match self {
+            Self::Homebrew => Some("brew upgrade ani-tui"),
+            Self::Scoop => Some("scoop update ani-tui"),
+            Self::Binary => None,
+        }
+    }
 }
 
-impl UpdateChecker {
-    pub fn new() -> Self {
-        Self {
-            client: reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(5))
-                .user_agent(format!("ani-tui/{}", CURRENT_VERSION))
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new()),
-        }
+/// The newer version on GitHub, if there is one.
+pub async fn check() -> Result<Option<String>> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .user_agent(concat!("ani-tui/", env!("CARGO_PKG_VERSION")))
+        .build()?;
+    let release: serde_json::Value = client
+        .get(format!(
+            "https://api.github.com/repos/{OWNER}/{REPO}/releases/latest"
+        ))
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let latest = release["tag_name"]
+        .as_str()
+        .unwrap_or_default()
+        .trim_start_matches('v');
+    Ok(newer(latest, VERSION).then(|| latest.to_string()))
+}
+
+fn newer(latest: &str, current: &str) -> bool {
+    matches!((Version::parse(latest), Version::parse(current)), (Ok(latest), Ok(current)) if latest > current)
+}
+
+/// Downloads the latest release over this binary. Blocks.
+pub fn install(progress: bool) -> Result<String> {
+    if let Some(command) = Install::detect().command() {
+        anyhow::bail!("This copy is managed by a package manager. Run: {command}");
     }
-
-    pub async fn check(&self) -> Result<Option<UpdateCheckResult>> {
-        let url = format!(
-            "https://api.github.com/repos/{}/{}/releases/latest",
-            REPO_OWNER, REPO_NAME
-        );
-
-        let response = self
-            .client
-            .get(&url)
-            .header("Accept", "application/vnd.github.v3+json")
-            .send()
-            .await
-            .context("Failed to fetch release info")?;
-
-        if !response.status().is_success() {
-            return Ok(None);
-        }
-
-        let json: serde_json::Value = response.json().await.context("Failed to parse response")?;
-
-        let tag_name = json["tag_name"]
-            .as_str()
-            .unwrap_or("")
-            .trim_start_matches('v');
-        let html_url = json["html_url"].as_str().unwrap_or("").to_string();
-
-        let current = Version::parse(CURRENT_VERSION).context("Failed to parse current version")?;
-        let latest = Version::parse(tag_name).context("Failed to parse latest version")?;
-
-        Ok(Some(UpdateCheckResult {
-            current_version: CURRENT_VERSION.to_string(),
-            latest_version: tag_name.to_string(),
-            has_update: latest > current,
-            release_url: html_url,
-        }))
-    }
-
-    pub fn detect_install_method() -> InstallMethod {
-        if Self::is_homebrew_install() {
-            return InstallMethod::Homebrew;
-        }
-
-        if Self::is_scoop_install() {
-            return InstallMethod::Scoop;
-        }
-
-        InstallMethod::Binary
-    }
-
-    fn is_homebrew_install() -> bool {
-        let mut homebrew_prefixes: Vec<String> = vec![
-            "/opt/homebrew/bin/",
-            "/opt/homebrew/Cellar/",
-            "/usr/local/bin/",
-            "/usr/local/Cellar/",
-            "/home/linuxbrew/.linuxbrew/bin/",
-            "/home/linuxbrew/.linuxbrew/Cellar/",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect();
-
-        if let Ok(prefix) = env::var("HOMEBREW_PREFIX") {
-            let prefix = prefix.trim_end_matches('/');
-            homebrew_prefixes.push(format!("{}/bin/", prefix));
-            homebrew_prefixes.push(format!("{}/Cellar/", prefix));
-        }
-
-        if let Ok(exe_path) = env::current_exe() {
-            for prefix in &homebrew_prefixes {
-                if exe_path.starts_with(prefix) {
-                    return true;
-                }
-            }
-        }
-
-        false
-    }
-
-    #[cfg(windows)]
-    fn is_scoop_install() -> bool {
-        if let Ok(scoop) = env::var("SCOOP") {
-            if let Ok(exe_path) = env::current_exe() {
-                if exe_path.starts_with(&scoop) {
-                    return true;
-                }
-            }
-        }
-
-        if let Ok(exe_path) = env::current_exe() {
-            if let Ok(userprofile) = env::var("USERPROFILE") {
-                let scoop_paths = [
-                    format!("{}\\scoop\\apps", userprofile),
-                    format!("{}\\scoop", userprofile),
-                ];
-                for path in scoop_paths {
-                    if exe_path.starts_with(&path) {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
-    }
-
-    #[cfg(not(windows))]
-    fn is_scoop_install() -> bool {
-        false
-    }
-
-    pub fn self_update() -> Result<String> {
-        let install_method = Self::detect_install_method();
-
-        match install_method {
-            InstallMethod::Homebrew => {
-                anyhow::bail!(
-                    "Installed via Homebrew. Please run: brew update && brew upgrade ani-tui"
-                );
-            }
-            InstallMethod::Scoop => {
-                anyhow::bail!("Installed via Scoop. Please run: scoop update ani-tui");
-            }
-            InstallMethod::Binary => {}
-        }
-
-        let bin_path = if cfg!(windows) {
+    let status = self_update::backends::github::Update::configure()
+        .repo_owner(OWNER)
+        .repo_name(REPO)
+        .bin_name("ani-tui")
+        .target(asset_name())
+        .bin_path_in_archive(if cfg!(windows) {
             "ani-tui.exe"
         } else {
             "ani-tui"
-        };
-
-        let status = self_update::backends::github::Update::configure()
-            .repo_owner(REPO_OWNER)
-            .repo_name(REPO_NAME)
-            .bin_name("ani-tui")
-            .bin_path_in_archive(bin_path)
-            .show_download_progress(true)
-            .current_version(CURRENT_VERSION)
-            .build()
-            .context("Failed to configure self-update")?
-            .update()
-            .context("Failed to perform self-update")?;
-
-        Ok(status.version().to_string())
-    }
+        })
+        .show_download_progress(progress)
+        .no_confirm(true)
+        .current_version(VERSION)
+        .build()
+        .context("Could not prepare the update")?
+        .update()
+        .context("The update failed")?;
+    Ok(status.version().to_string())
 }
 
-impl Default for UpdateChecker {
-    fn default() -> Self {
-        Self::new()
+/// The part of the release file name that says which build it is.
+fn asset_name() -> &'static str {
+    if cfg!(windows) {
+        "windows-x86_64"
+    } else if cfg!(target_os = "linux") {
+        "linux-x86_64"
+    } else {
+        self_update::get_target()
     }
 }
 
@@ -194,16 +115,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_version_parsing() {
-        let v1 = Version::parse("3.7.4").unwrap();
-        let v2 = Version::parse("3.7.5").unwrap();
-        assert!(v2 > v1);
-    }
-
-    #[test]
-    fn test_install_method_default() {
-        env::remove_var("HOMEBREW_PREFIX");
-        let method = UpdateChecker::detect_install_method();
-        assert_eq!(method, InstallMethod::Binary);
+    fn compares_versions() {
+        assert!(newer("5.0.1", "5.0.0"));
+        assert!(!newer("5.0.0", "5.0.0"));
+        assert!(!newer("garbage", "5.0.0"));
     }
 }

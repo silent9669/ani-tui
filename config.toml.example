@@ -1,11 +1,11 @@
-# ani-tui configuration. Every setting can also be changed in the app (press ",").
+# ani-tui configuration. Everything here can also be changed in the app (press ",").
 #   macOS:   ~/Library/Application Support/com.silent9669.ani-tui/config.toml
 #   Windows: %APPDATA%\silent9669\ani-tui\config\config.toml
 #   Linux:   ~/.config/ani-tui/config.toml
 
 [sources]
-miruro = true    # English and Vietnamese subtitles
-hianime = true   # English
+miruro = true    # English and Vietnamese subtitles, English dub
+hianime = true   # English, English dub
 anizone = true   # English
 animegg = true   # English
 moviebox = true  # English
@@ -13,22 +13,21 @@ kkphim = true    # Vietnamese
 vsmov = true     # Vietnamese
 
 [player]
-mode = "window"       # "window" or "terminal" (video inside the terminal)
-# command = "mpv"     # or "/Applications/IINA.app/Contents/MacOS/iina-cli"
-# How mpv draws inside the terminal. "kitty" and "sixel" are full resolution;
-# "tct" is coloured text and looks blocky. Leave it out until the setup
-# (ani-tui --setup) has played a test video and agreed on one.
-# terminal_video = "kitty"   # "kitty", "sixel" or "tct"
-quality = "best"      # "best" or "low"
-audio = "ja"          # "ja", "en" or "vi"
-subtitles = "en"      # "en" or "vi"
+mode = "window"            # "window" or "terminal" (video inside the terminal)
+# command = "mpv"          # or "/Applications/IINA.app/Contents/MacOS/iina-cli" (window only)
+# terminal_video = "kitty" # "kitty", "sixel", "iterm2" or "blocks"; unset follows the posters
+video_quality = "balanced" # "smooth" (640px), "balanced" (960px), "sharp" (1280px) or "native"
+kitty_compress = true      # send Kitty frames as PNG; far fewer bytes per frame
+quality = "best"           # stream quality: "best" or "low"
+audio = "ja"               # "ja", "en" or "vi"
+subtitles = "en"           # "en" or "vi"
 autoplay_next = true
 skip_intro = true
 
 [ui]
-accent = "#e50914"
-# The rest is normally filled in by the terminal setup (ani-tui --setup).
-# posters = "auto"    # "auto", "kitty", "sixel", "iterm2", "blocks", "ascii" or "off"
-# symbols = "unicode" # "unicode", "nerd" or "ascii"
-# layout = "split"    # "split", "poster" or "compact"
-# truecolor = true
+theme = "crimson"          # "crimson", "ocean", "forest", "amber", "violet" or "mono"
+# accent = "#e50914"       # overrides the theme's colour
+dark_background = true     # false keeps the terminal's own background
+# posters = "auto"         # "auto", "kitty", "sixel", "iterm2", "blocks" or "off"
+# symbols = "unicode"      # "unicode", "nerd" or "ascii"
+# truecolor = true         # unset guesses from the terminal

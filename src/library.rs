@@ -1,12 +1,14 @@
-//! Merging search results from several sources into one list of shows.
+//! One list of shows out of many sources' results: the same show found on
+//! three sources is one title with three ways to watch it.
 
 use crate::providers::Anime;
 
-/// One show, with every source that has it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Title {
     pub name: String,
     pub sources: Vec<Anime>,
+    /// Other names the show goes by, for finding it on more sources.
+    pub aliases: Vec<String>,
 }
 
 impl Title {
@@ -14,19 +16,54 @@ impl Title {
         Self {
             name: anime.title.clone(),
             sources: vec![anime],
+            aliases: Vec::new(),
         }
     }
 
-    fn keys(&self) -> impl Iterator<Item = String> + '_ {
-        self.sources.iter().flat_map(keys)
+    /// A show known only by name, before any source has been found.
+    pub fn named(name: &str, aliases: Vec<String>) -> Self {
+        Self {
+            name: name.to_string(),
+            sources: Vec::new(),
+            aliases,
+        }
     }
 
     pub fn cover_url(&self) -> &str {
         self.sources
             .iter()
-            .map(|anime| anime.cover_url.as_str())
+            .map(|a| a.cover_url.as_str())
             .find(|url| !url.is_empty())
             .unwrap_or_default()
+    }
+
+    pub fn synopsis(&self) -> Option<&str> {
+        self.sources
+            .iter()
+            .find_map(|a| a.synopsis.as_deref())
+            .filter(|s| !s.trim().is_empty())
+    }
+
+    pub fn episodes(&self) -> Option<u32> {
+        self.sources.iter().filter_map(|a| a.total_episodes).max()
+    }
+
+    pub fn anilist_id(&self) -> Option<i64> {
+        self.sources.iter().find_map(|a| a.anilist_id)
+    }
+
+    fn keys(&self) -> impl Iterator<Item = String> + '_ {
+        let names =
+            std::iter::once(self.name.as_str()).chain(self.aliases.iter().map(String::as_str));
+        names
+            .map(normalize)
+            .chain(self.sources.iter().flat_map(keys))
+            .filter(|key| !key.is_empty())
+    }
+
+    /// Whether `anime` is this show on another source.
+    pub fn matches(&self, anime: &Anime) -> bool {
+        keys(anime).any(|key| self.keys().any(|known| known == key))
     }
 }
 
@@ -37,7 +74,7 @@ fn keys(anime: &Anime) -> impl Iterator<Item = String> + '_ {
         .filter(|key| !key.is_empty())
 }
 
-/// Lower case, no punctuation and no Vietnamese accents.
+/// Lower case, letters and digits only, Vietnamese accents folded.
 pub fn normalize(text: &str) -> String {
     const ACCENTS: [(&str, char); 7] = [
         ("àáảãạăằắẳẵặâầấẩẫậ", 'a'),
@@ -54,7 +91,7 @@ pub fn normalize(text: &str) -> String {
         .map(|c| {
             ACCENTS
                 .iter()
-                .find(|(accented, _)| accented.contains(c))
+                .find(|(set, _)| set.contains(c))
                 .map_or(c, |(_, plain)| *plain)
         })
         .map(|c| if c.is_alphanumeric() { c } else { ' ' })
@@ -62,17 +99,17 @@ pub fn normalize(text: &str) -> String {
     folded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Adds one source's results. `order` lists source names by preference.
+/// Adds one source's results. `order` lists sources by preference.
 pub fn merge(titles: &mut Vec<Title>, results: Vec<Anime>, order: &[String]) {
     let rank = |anime: &Anime| order.iter().position(|name| *name == anime.provider);
     for anime in results {
+        // Two entries from one source are different shows (a film, a dub).
         let found = titles.iter().position(|title| {
-            // Two entries from one source are different shows (a film, a dub).
             !title
                 .sources
                 .iter()
                 .any(|known| known.provider == anime.provider)
-                && keys(&anime).any(|key| title.keys().any(|known| known == key))
+                && title.matches(&anime)
         });
         match found {
             Some(index) => {
@@ -86,27 +123,24 @@ pub fn merge(titles: &mut Vec<Title>, results: Vec<Anime>, order: &[String]) {
     }
 }
 
-/// How well the best name of a show matches: 0 is no word in common.
+/// How well a show's best name matches the query; 0 is no word in common.
 fn closeness(title: &Title, query: &str) -> usize {
     let words: Vec<&str> = query.split(' ').collect();
     title
         .keys()
-        .map(|key| {
-            if key == query {
-                1000
-            } else if key.starts_with(query) {
-                700
-            } else if key.contains(query) {
-                500
-            } else {
-                words.iter().filter(|word| key.contains(**word)).count() * 300 / words.len()
+        .map(|key| match () {
+            _ if key == query => 1000,
+            _ if key.starts_with(query) => 700,
+            _ if key.contains(query) => 500,
+            _ => {
+                words.iter().filter(|word| key.contains(**word)).count() * 300 / words.len().max(1)
             }
         })
         .max()
         .unwrap_or(0)
 }
 
-/// Best matches first; equal matches keep the order they arrived in.
+/// Best matches first, and shows on more sources ahead of equal ones.
 pub fn rank(titles: &mut [Title], query: &str) {
     let query = normalize(query);
     titles.sort_by_key(|title| {
@@ -114,8 +148,8 @@ pub fn rank(titles: &mut [Title], query: &str) {
     });
 }
 
-/// Some sources pad results with loosely related shows. Once the whole query
-/// is found in a name, shows sharing no word with it are hidden.
+/// Some sources pad results with loosely related shows. Once the whole
+/// query appears in a name, shows sharing no word with it are hidden.
 pub fn relevant<'a>(titles: &'a [Title], query: &str) -> Vec<&'a Title> {
     let query = normalize(query);
     let found = titles.iter().any(|title| closeness(title, &query) >= 500);
@@ -128,24 +162,16 @@ pub fn relevant<'a>(titles: &'a [Title], query: &str) -> Vec<&'a Title> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::providers::Language;
 
     pub(crate) fn anime(provider: &str, title: &str, alt: Option<&str>) -> Anime {
-        Anime {
-            id: normalize(title).replace(' ', "-"),
-            provider: provider.into(),
-            title: title.into(),
-            alt_title: alt.map(Into::into),
-            cover_url: String::new(),
-            language: Language::English,
-            total_episodes: Some(12),
-            synopsis: None,
-            anilist_id: None,
-        }
+        let mut anime = Anime::new(provider, normalize(title).replace(' ', "-"), title);
+        anime.alt_title = alt.map(Into::into);
+        anime.total_episodes = Some(12);
+        anime
     }
 
     #[test]
-    fn same_show_from_different_sources_is_one_title() {
+    fn the_same_show_on_two_sources_is_one_title() {
         let order = vec!["Miruro".to_string(), "KKPhim".to_string()];
         let mut titles = Vec::new();
         merge(
@@ -167,7 +193,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn exact_match_ranks_first() {
+    fn exact_matches_rank_first_and_padding_hides() {
         let mut titles = vec![
             Title::single(anime("A", "One Piece Film: Red", None)),
             Title::single(anime("A", "Piece of Cake", None)),
@@ -176,21 +202,15 @@ pub(crate) mod tests {
         rank(&mut titles, "one piece");
         assert_eq!(titles[0].name, "One Piece");
         assert_eq!(titles[2].name, "Piece of Cake");
-    }
 
-    #[test]
-    fn unrelated_padding_is_hidden_once_the_query_is_found() {
-        let other = Title::single(anime("A", "Girl Friend Beta", None));
-        let mut titles = vec![other.clone()];
-        // Nothing matches by name, so the source may know another name.
+        let mut titles = vec![Title::single(anime("A", "Girl Friend Beta", None))];
         assert_eq!(relevant(&titles, "frieren").len(), 1);
         titles.push(Title::single(anime("A", "Frieren", None)));
         assert_eq!(relevant(&titles, "frieren").len(), 1);
-        assert_eq!(relevant(&titles, "frieren")[0].name, "Frieren");
     }
 
     #[test]
-    fn normalize_ignores_accents_and_punctuation() {
+    fn normalize_folds_accents_and_punctuation() {
         assert_eq!(normalize("Đảo Hải Tặc: Phần 2!"), "dao hai tac phan 2");
     }
 }

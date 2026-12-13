@@ -1,71 +1,87 @@
-use crate::config::{SymbolSet, UiConfig};
-use ratatui::{
-    style::{Color, Modifier, Style},
-    symbols::border,
-};
+//! Colours and every character the interface draws that is not ASCII.
 
-/// Colours and characters. Backgrounds and normal text stay the terminal's own,
-/// so light and dark profiles both work.
-#[derive(Clone, Copy)]
+use crate::color::{mix, nearest_256, parse_hex};
+use crate::config::{SymbolSet, UiConfig};
+use ratatui::style::{Color, Modifier, Style};
+
+#[derive(Clone, Copy, Debug)]
 pub struct Theme {
     pub accent: Color,
     pub truecolor: bool,
+    /// The canvas, or `Reset` for the terminal's own.
+    pub bg: Color,
+    /// Raised surfaces: cards without a poster, menus, the selected row.
+    pub surface: Color,
+    pub text: Color,
+    pub muted: Color,
+    pub faint: Color,
+    pub good: Color,
+    pub bad: Color,
     pub symbols: Symbols,
 }
 
-/// Every character the interface adds that is not plain ASCII, per font support.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Symbols {
     pub ascii: bool,
     pub play: &'static str,
     pub done: &'static str,
-    pub favorite: &'static str,
+    pub added: &'static str,
+    pub add: &'static str,
     pub star: &'static str,
     pub dot: &'static str,
+    pub search: &'static str,
     pub caret: &'static str,
+    pub left: &'static str,
+    pub right: &'static str,
+    pub bar_full: &'static str,
+    pub bar_empty: &'static str,
     pub spinner: &'static [&'static str],
-    pub border: border::Set<'static>,
 }
 
 const UNICODE: Symbols = Symbols {
     ascii: false,
     play: "▶",
     done: "✓",
-    favorite: "♥",
+    added: "✓",
+    add: "+",
     star: "★",
     dot: "·",
+    search: "⌕",
     caret: "▏",
-    spinner: &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"],
-    border: border::PLAIN,
+    left: "‹",
+    right: "›",
+    bar_full: "━",
+    bar_empty: "─",
+    spinner: &["◐", "◓", "◑", "◒"],
 };
 
 const NERD: Symbols = Symbols {
     play: "\u{f04b}",
     done: "\u{f00c}",
-    favorite: "\u{f004}",
+    added: "\u{f00c}",
+    add: "\u{f067}",
     star: "\u{f005}",
+    search: "\u{f002}",
+    left: "\u{f104}",
+    right: "\u{f105}",
     ..UNICODE
 };
 
 const ASCII: Symbols = Symbols {
     ascii: true,
     play: ">",
-    done: "+",
-    favorite: "<3",
+    done: "*",
+    added: "*",
+    add: "+",
     star: "*",
     dot: "-",
+    search: "/",
     caret: "_",
+    left: "<",
+    right: ">",
+    bar_full: "=",
+    bar_empty: "-",
     spinner: &["|", "/", "-", "\\"],
-    border: border::Set {
-        top_left: "+",
-        top_right: "+",
-        bottom_left: "+",
-        bottom_right: "+",
-        vertical_left: "|",
-        vertical_right: "|",
-        horizontal_top: "-",
-        horizontal_bottom: "-",
-    },
 };
 
 impl Symbols {
@@ -76,223 +92,176 @@ impl Symbols {
             SymbolSet::Ascii => ASCII,
         }
     }
+}
 
-    /// The same set with a plain spinner, for fonts without Braille.
-    ///
-    /// The Braille patterns are the least supported part of the Unicode set:
-    /// far fewer fonts have them than the arrows, stars and boxes, and the
-    /// spinner is on screen constantly while a list loads. Replacing only the
-    /// spinner keeps the rest of the interface, instead of dropping every
-    /// character for ASCII because of one.
-    pub fn with_plain_spinner(self) -> Self {
-        Self {
-            spinner: ASCII.spinner,
-            ..self
-        }
-    }
+/// Whether the terminal shows 24-bit colour, unless the settings say.
+pub fn truecolor(ui: &UiConfig) -> bool {
+    ui.truecolor.unwrap_or_else(|| {
+        std::env::var("COLORTERM").is_ok_and(|v| v.contains("truecolor") || v.contains("24bit"))
+            || std::env::var("WT_SESSION").is_ok()
+            || std::env::var("TERM_PROGRAM").is_ok_and(|v| v != "Apple_Terminal")
+    })
 }
 
 impl Theme {
     pub fn new(ui: &UiConfig) -> Self {
-        // Terminals without 24-bit colour (such as older Terminal.app) garble RGB.
-        let truecolor = ui.truecolor.unwrap_or_else(|| {
-            std::env::var("COLORTERM")
-                .is_ok_and(|value| value.contains("truecolor") || value.contains("24bit"))
-                || cfg!(windows)
-        });
-        // An explicit colour wins; otherwise the preset supplies the hue.
+        let truecolor = truecolor(ui);
         let chosen = if ui.accent.trim().is_empty() {
             ui.theme.accent()
         } else {
             ui.accent.as_str()
         };
-        // Without 24-bit colour, RGB is garbled, so the nearest of the 256
-        // basic colours is used instead of dropping the theme for plain red.
-        let accent = parse_hex(chosen)
-            .map(|rgb| if truecolor { rgb } else { nearest_256(rgb) })
-            .unwrap_or(Color::Red);
-        let mut symbols = Symbols::of(ui.symbols);
-        if ui.plain_spinner {
-            symbols = symbols.with_plain_spinner();
-        }
+        let rgb = |color: Color| if truecolor { color } else { nearest_256(color) };
+        let accent = parse_hex(chosen).map_or(Color::Red, rgb);
+        let (bg, surface, text, muted, faint) = if ui.dark_background {
+            let bg = Color::Rgb(20, 20, 20);
+            (
+                rgb(bg),
+                rgb(Color::Rgb(38, 38, 38)),
+                rgb(Color::Rgb(235, 235, 235)),
+                rgb(Color::Rgb(160, 160, 160)),
+                rgb(Color::Rgb(95, 95, 95)),
+            )
+        } else {
+            (
+                Color::Reset,
+                Color::DarkGray,
+                Color::Reset,
+                Color::Gray,
+                Color::DarkGray,
+            )
+        };
         Self {
             accent,
             truecolor,
-            symbols,
+            bg,
+            surface,
+            text,
+            muted,
+            faint,
+            good: rgb(Color::Rgb(70, 211, 105)),
+            bad: rgb(Color::Rgb(255, 90, 90)),
+            symbols: Symbols::of(ui.symbols),
         }
     }
 
-    pub fn heading(self) -> Style {
-        Style::new().fg(self.accent).add_modifier(Modifier::BOLD)
+    pub fn base(&self) -> Style {
+        Style::new().fg(self.text).bg(self.bg)
     }
 
-    /// A show's name, set apart from body text.
-    ///
-    /// A terminal draws one font size, so weight and colour carry the
-    /// hierarchy: the name is bold, accented and underlined, which reads as a
-    /// heading under a poster without needing a larger font.
-    pub fn title(self) -> Style {
-        Style::new()
-            .fg(self.accent)
-            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+    pub fn muted(&self) -> Style {
+        Style::new().fg(self.muted)
     }
 
-    pub fn selected(self) -> Style {
+    pub fn faint(&self) -> Style {
+        Style::new().fg(self.faint)
+    }
+
+    pub fn accent(&self) -> Style {
+        Style::new().fg(self.accent)
+    }
+
+    pub fn text_style(&self) -> Style {
+        Style::new().fg(self.text)
+    }
+
+    pub fn bold(&self) -> Style {
+        Style::new().fg(self.text).add_modifier(Modifier::BOLD)
+    }
+
+    /// The bright button, like a "Play" button.
+    pub fn primary_button(&self) -> Style {
+        let (fg, bg) = if self.bg == Color::Reset {
+            (Color::Black, Color::White)
+        } else {
+            (self.bg, self.text)
+        };
+        Style::new().fg(fg).bg(bg).add_modifier(Modifier::BOLD)
+    }
+
+    /// The quieter button next to it.
+    pub fn secondary_button(&self) -> Style {
         Style::new()
-            .fg(Color::White)
-            .bg(self.accent)
+            .fg(self.text)
+            .bg(self.surface)
             .add_modifier(Modifier::BOLD)
     }
 
-    pub fn dim(self) -> Style {
-        Style::new().add_modifier(Modifier::DIM)
+    /// A colour for a show without a poster, from its name.
+    pub fn tint(&self, name: &str) -> Color {
+        let hash = name
+            .bytes()
+            .fold(5381u32, |h, b| h.wrapping_mul(33) ^ u32::from(b));
+        let hues = [
+            Color::Rgb(122, 36, 52),
+            Color::Rgb(36, 74, 122),
+            Color::Rgb(40, 104, 72),
+            Color::Rgb(120, 82, 30),
+            Color::Rgb(82, 46, 120),
+            Color::Rgb(30, 98, 110),
+        ];
+        let color = mix(
+            hues[hash as usize % hues.len()],
+            Color::Rgb(20, 20, 20),
+            0.15,
+        );
+        if self.truecolor {
+            color
+        } else {
+            nearest_256(color)
+        }
     }
-}
 
-fn parse_hex(hex: &str) -> Option<Color> {
-    let digits = hex.strip_prefix('#')?;
-    if digits.len() != 6 || !digits.is_ascii() {
-        return None;
-    }
-    let channel = |at: usize| u8::from_str_radix(&digits[at..at + 2], 16).ok();
-    Some(Color::Rgb(channel(0)?, channel(2)?, channel(4)?))
-}
-
-/// The closest colour a 256-colour terminal can show.
-///
-/// The indexed palette is a 6x6x6 cube of levels plus a grey ramp. Matching on
-/// the cube alone puts dark colours on the wrong side of black, so greys close
-/// to the input are considered too, and are usually the better match.
-fn nearest_256(rgb: Color) -> Color {
-    let Color::Rgb(r, g, b) = rgb else {
-        return Color::Red;
-    };
-    const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
-    let near = |value: u8| -> usize {
-        LEVELS
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, level)| level.abs_diff(value))
-            .map(|(index, _)| index)
-            .unwrap_or(0)
-    };
-    let distance = |candidate: (u8, u8, u8)| -> u32 {
-        let (cr, cg, cb) = candidate;
-        let d = |x: u8, y: u8| (i32::from(x) - i32::from(y)).unsigned_abs();
-        d(r, cr) * d(r, cr) + d(g, cg) * d(g, cg) + d(b, cb) * d(b, cb)
-    };
-    let (ir, ig, ib) = (near(r), near(g), near(b));
-    let cube = (LEVELS[ir], LEVELS[ig], LEVELS[ib]);
-    // The 24-step grey ramp, quantised, is the better match for pale colors.
-    let average = (u16::from(r) + u16::from(g) + u16::from(b)) / 3;
-    let step = ((u32::from(average).saturating_sub(8)) / 10).min(23) as u8;
-    let level = 8 + step * 10;
-    let grey = (level, level, level);
-    // 232..=255 are the grey ramp; the cube starts at 16.
-    if distance(grey) < distance(cube) {
-        Color::Indexed(232 + step)
-    } else {
-        Color::Indexed(16 + 36 * ir as u8 + 6 * ig as u8 + ib as u8)
+    pub fn spinner(&self, tick: u64) -> &'static str {
+        let frames = self.symbols.spinner;
+        frames[(tick as usize / 2) % frames.len()]
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ThemePreset;
 
     #[test]
-    fn a_font_without_braille_keeps_every_other_character() {
-        let plain = Symbols::of(SymbolSet::Unicode).with_plain_spinner();
-        // Only the spinner changes; the spinner's own frames lose Braille.
-        for frame in plain.spinner {
-            assert!(frame.is_ascii(), "{frame:?} is still Braille");
-        }
-        assert_eq!(plain.play, UNICODE.play);
-        assert_eq!(plain.done, UNICODE.done);
-        assert_eq!(plain.favorite, UNICODE.favorite);
-        assert_eq!(plain.star, UNICODE.star);
-        assert!(!plain.ascii, "the rest of the interface is not plain text");
-    }
-
-    #[test]
-    fn nerd_icons_also_take_the_plain_spinner() {
-        let plain = Symbols::of(SymbolSet::Nerd).with_plain_spinner();
-        assert!(plain.spinner.iter().all(|frame| frame.is_ascii()));
-        assert_eq!(plain.play, NERD.play);
-    }
-
-    #[test]
-    fn the_setting_reaches_the_theme() {
-        let without_braille = UiConfig {
-            plain_spinner: true,
-            ..UiConfig::default()
-        };
-        assert!(Theme::new(&without_braille)
-            .symbols
-            .spinner
-            .iter()
-            .all(|frame| frame.is_ascii()));
-
-        let with_braille = UiConfig::default();
-        assert_eq!(Theme::new(&with_braille).symbols.spinner, UNICODE.spinner);
-    }
-
-    /// A terminal with 24-bit colour, so the exact RGB is used.
-    fn truecolor_ui(theme: ThemePreset) -> UiConfig {
-        UiConfig {
-            theme,
-            truecolor: Some(true),
-            ..UiConfig::default()
-        }
-    }
-
-    #[test]
-    fn each_theme_has_its_own_accent() {
-        for theme in ThemePreset::ALL {
-            let colour = Theme::new(&truecolor_ui(theme)).accent;
-            assert_eq!(
-                colour,
-                parse_hex(theme.accent()).unwrap(),
-                "{} did not apply",
-                theme.name()
-            );
-        }
-        // No two presets look the same.
-        let mut seen: Vec<Color> = ThemePreset::ALL
-            .iter()
-            .map(|theme| Theme::new(&truecolor_ui(*theme)).accent)
-            .collect();
-        seen.sort_by_key(|colour| format!("{colour:?}"));
-        seen.dedup();
-        assert_eq!(seen.len(), ThemePreset::ALL.len());
-    }
-
-    #[test]
-    fn an_explicit_accent_wins_over_the_theme() {
-        let ui = UiConfig {
-            theme: ThemePreset::Mono,
-            accent: "#00ff00".into(),
-            truecolor: Some(true),
-            ..UiConfig::default()
-        };
-        assert_eq!(Theme::new(&ui).accent, Color::Rgb(0, 255, 0));
-    }
-
-    #[test]
-    fn a_terminal_without_truecolor_still_gets_its_theme() {
-        // 256 colours cannot show exact RGB. The nearest indexed colour keeps
-        // the theme's hue instead of dropping everything for plain red.
-        let ui = UiConfig {
-            theme: ThemePreset::Ocean,
+    fn without_truecolor_every_colour_is_indexed() {
+        let mut ui = UiConfig {
             truecolor: Some(false),
             ..UiConfig::default()
         };
-        let accent = Theme::new(&ui).accent;
-        let Color::Indexed(index) = accent else {
-            panic!("expected an indexed colour, got {accent:?}");
-        };
-        assert_ne!(index, 1, "fell back to the basic red");
-        assert_eq!(accent, nearest_256(parse_hex("#2e86de").unwrap()));
+        let theme = Theme::new(&ui);
+        for color in [
+            theme.accent,
+            theme.bg,
+            theme.surface,
+            theme.text,
+            theme.muted,
+            theme.tint("x"),
+        ] {
+            assert!(matches!(color, Color::Indexed(_)), "{color:?}");
+        }
+        ui.dark_background = false;
+        assert_eq!(Theme::new(&ui).bg, Color::Reset);
+    }
+
+    #[test]
+    fn ascii_symbols_are_ascii() {
+        let s = Symbols::of(SymbolSet::Ascii);
+        let all = [
+            s.play,
+            s.done,
+            s.added,
+            s.add,
+            s.star,
+            s.dot,
+            s.search,
+            s.caret,
+            s.left,
+            s.right,
+            s.bar_full,
+            s.bar_empty,
+        ]
+        .concat()
+            + &s.spinner.concat();
+        assert!(all.is_ascii());
     }
 }
