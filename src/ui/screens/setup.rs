@@ -27,6 +27,19 @@ pub fn draw(app: &mut App, frame: &mut Frame, area: Rect) {
         Step::Posters { .. } | Step::Layout => area.height.saturating_sub(10).min(16),
         _ => 1,
     };
+    // The questions sit in the middle of the terminal, with the sample in
+    // front of them; a wizard at the top edge reads as a log, not a dialog.
+    let block_height = 7 + sample_height;
+    let top = if area.height > block_height {
+        (area.height - block_height) / 2
+    } else {
+        0
+    };
+    let area = Rect {
+        y: area.y + top,
+        height: area.height.min(block_height),
+        ..area
+    };
     let [title, progress, question, detail, sample, _, keys, _] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
@@ -145,7 +158,10 @@ fn describe(app: &App, setup: &Setup) -> (String, String, String) {
                     } else {
                         ""
                     };
-                    format!("{}   ·   press q in the test {more}", output.describe())
+                    format!(
+                        "{}   ·   a 3-second clip, then this question {more}",
+                        output.describe()
+                    )
                 },
             );
             (

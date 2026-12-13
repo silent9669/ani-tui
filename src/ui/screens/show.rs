@@ -220,6 +220,10 @@ fn areas(layout: LayoutStyle, body: Rect, posters: bool) -> [Rect; 3] {
         (cover, rest)
     };
     let details = |height: u16| (height * 2 / 5).clamp(6, 14);
+    // A poster column about a third of the screen wide, but never narrower
+    // than a poster is tall: the description under the poster needs the room.
+    // A tiny terminal gets whatever is left, so this can never exceed it.
+    let poster_width = |body: Rect| (body.width / 3).min(24.max(body.height * 3 / 2));
     match layout {
         // The poster keeps the whole height of its column: the picture above,
         // the name and the description under it.
@@ -227,7 +231,7 @@ fn areas(layout: LayoutStyle, body: Rect, posters: bool) -> [Rect; 3] {
             let [text, episodes] =
                 Layout::vertical([Constraint::Length(details(body.height)), Constraint::Min(0)])
                     .areas(body);
-            let (cover, text) = beside(text, text.height * 4 / 3);
+            let (cover, text) = beside(text, poster_width(body));
             [cover, text, episodes]
         }
         LayoutStyle::Poster => {
@@ -246,7 +250,7 @@ fn areas(layout: LayoutStyle, body: Rect, posters: bool) -> [Rect; 3] {
                 Constraint::Min(0),
             ])
             .areas(body);
-            let (cover, text) = beside(top, top.height * 4 / 3);
+            let (cover, text) = beside(top, poster_width(body).min(top.height * 4 / 3));
             [cover, text, episodes]
         }
         // One column, poster first: for a narrow terminal or a small window.
@@ -328,7 +332,9 @@ fn draw_episodes(app: &mut App, frame: &mut Frame, area: Rect) {
     }
 
     let digits = list.last().map_or(1, |e| e.number.to_string().len()).max(2);
-    let cell = digits as u16 + 3;
+    // The marker, the number, and a full space on each side, so the grid
+    // reads as numbers rather than a run of digits.
+    let cell = digits as u16 + 4;
     let columns = usize::from((inner.width / cell).max(1));
     let rows = usize::from(inner.height);
     let cursor_row = show.cursor / columns;
@@ -378,7 +384,7 @@ fn draw_episodes(app: &mut App, frame: &mut Frame, area: Rect) {
         }
         .intersection(inner);
         frame.render_widget(
-            Line::styled(format!("{marker}{:>digits$}", episode.number), style),
+            Line::styled(format!("{marker} {:>digits$}", episode.number), style),
             position,
         );
     }

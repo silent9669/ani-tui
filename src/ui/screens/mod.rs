@@ -130,12 +130,24 @@ fn draw_status(app: &App, frame: &mut Frame, area: Rect) {
         }
     });
     let message = app.status.as_ref().map(|(message, _)| message.clone());
+    // The keys worth remembering on this screen, kept on the right of the
+    // status line: they are the ones a new user looks for.
+    let hint = match app.screen {
+        Screen::Home => "Enter resume  / search  , settings",
+        Screen::Search => "Enter open  Tab EN/VI",
+        Screen::Show => "Enter play  s source  Tab subs  p layout",
+        Screen::Settings => "Enter change  Esc back",
+        Screen::Setup => "",
+    };
+    let [left, right] =
+        Layout::horizontal([Constraint::Min(0), Constraint::Length(40)]).areas(area);
     let text = match (message, playing) {
         (Some(message), _) => Line::styled(message, app.theme.heading()),
         (None, Some(playing)) => Line::raw(playing),
         _ => Line::default(),
     };
-    frame.render_widget(text, area);
+    frame.render_widget(text, left);
+    frame.render_widget(Line::styled(hint, app.theme.dim()).right_aligned(), right);
 }
 
 pub(super) fn clock(seconds: u64) -> String {
@@ -228,6 +240,11 @@ fn popup(frame: &mut Frame, width: u16, height: u16) -> Rect {
 
 fn draw_help(app: &App, frame: &mut Frame) {
     let mut rows: Vec<Row> = input::bindings(app.screen)
+        .filter(|binding| {
+            // The update keys only exist while an update is waiting.
+            !matches!(binding.3, input::Action::Update | input::Action::Dismiss)
+                || app.update.is_some()
+        })
         .map(|binding| {
             let mut keys = binding.1.to_string();
             if app.theme.symbols.ascii {

@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.3.0] - 2026-12-13
+### Added
+- A startup splash: the name in FIGlet block letters, the version and a
+  tagline, centered for about a second. Any key skips it.
+- Auto-update in the app. When a newer release is found on start, the status
+  line offers it: `u` downloads and installs it, `d` dismisses it until the
+  next start, and the help lists the keys only while an update is waiting.
+- Every screen now keeps its main keys on the status line, right-aligned, so
+  the way in is visible without opening the help.
+
+### Fixed
+- Terminal playback stuttered: every frame of a terminal video output is a
+  large write through the terminal, which is slower than a screen. mpv's own
+  advice for these outputs now applies — the `sw-fast` profile, full-core
+  decode threading and a 10-second network cache, so a slow segment is
+  absorbed instead of shown; `tct` also runs quiet, which the mpv manual
+  recommends for it.
+- The setup test video ran until `q` was pressed, leaving anyone who did not
+  know mpv stuck in it. It now plays a 3-second clip and returns to the
+  question on its own.
+- The setup wizard drew at the top of the terminal; it now sits centered,
+  like every other dialog.
+
+### Changed
+- The poster column is a third of the show screen wide, so the description
+  under the poster reads on one line instead of three.
+- Episode numbers sit in a roomier grid, with the watched and resume marks
+  separated from the number.
+
 ## [4.2.0] - 2026-12-13
 ### Fixed
 - A frozen or garbled picture when playing inside the terminal on Windows, and

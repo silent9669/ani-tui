@@ -6,6 +6,7 @@
 mod app;
 mod images;
 mod input;
+mod intro;
 mod library;
 mod playback;
 mod screens;

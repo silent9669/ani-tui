@@ -45,6 +45,10 @@ pub enum Action {
     Layout,
     /// Open the source picker, with each source's languages.
     Pick,
+    /// Download and install the newer release, when one was found.
+    Update,
+    /// Forget the newer release until the next start.
+    Dismiss,
 }
 
 /// Keys, how the help names them, what they do, and the action.
@@ -56,6 +60,9 @@ const EVERYWHERE: &[Binding] = &[
     (&[Char('L')], "L", "Log", Action::Log),
     (&[Esc], "Esc", "Back", Action::Back),
     (&[Char('q')], "q", "Quit", Action::Quit),
+    // Only shown in the help when an update is waiting; the status line says.
+    (&[Char('u')], "u", "Install the update", Action::Update),
+    (&[Char('d')], "d", "Dismiss the update", Action::Dismiss),
 ];
 
 const HOME: &[Binding] = &[
@@ -247,6 +254,11 @@ impl App {
             Action::Quit => self.quit = true,
             Action::Help => self.overlay = Some(Overlay::Help),
             Action::Log => self.overlay = Some(Overlay::Log),
+            Action::Update => self.update_now(),
+            Action::Dismiss => {
+                self.update = None;
+                self.status = None;
+            }
             Action::Layout => self.next_layout(),
             Action::Settings if self.screen != Screen::Settings => {
                 self.back = self.screen;

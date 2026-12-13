@@ -11,10 +11,11 @@ use std::time::Duration;
 
 /// A moving box over a one-pixel grid, at 960x540. The grid is lost when the
 /// picture is drawn as text, so a sharp test video means a real graphics
-/// output; the movement tells a frozen picture from a live one. It runs until
-/// `q` is pressed rather than for a fixed few seconds, because a clip that ends
-/// on its own gives no time to judge the result.
-const TEST_PATTERN: &str = "color=c=black:s=960x540:r=30,\
+/// output; the movement tells a frozen picture from a live one. It plays for
+/// three seconds and quits on its own, then the setup asks what was seen:
+/// a clip that waits for a keypress leaves the user stuck in a player they
+/// may not know how to leave.
+const TEST_PATTERN: &str = "color=c=black:s=960x540:r=30:d=3,\
 drawgrid=w=1:h=1:t=1:c=0x808080@0.5,\
 drawbox=x='mod(t*180,960)':y='270-40':w=80:h=80:c=0xffb020@1:t=fill";
 
@@ -119,6 +120,7 @@ impl Player {
         // about 7 ms a frame in testing, close to half the budget at 60 fps.
         // The bar in the status line, which reads from the same IPC, is enough.
         cmd.arg("--osd-level=0");
+        Self::smooth_in_terminal(&mut cmd, video_output);
         let child = cmd.spawn().context("Failed to start mpv")?;
         let ranges = request.skip_times.clone();
         let status =
@@ -129,6 +131,23 @@ impl Player {
             "mpv could not play this stream ({status}). Press L for its log."
         );
         Ok(())
+    }
+
+    /// The settings that keep a picture drawn as terminal text smooth. Every
+    /// frame of a terminal video output is a large write through the terminal
+    /// itself, which is far slower than a screen, so the mpv manual's advice
+    /// for these outputs applies: the fast software-scaling profile, full
+    /// threading on the decode, and a network cache with room to absorb a
+    /// slow segment. `tct` also draws out of step with anything else mpv
+    /// prints, so it runs quiet.
+    fn smooth_in_terminal(cmd: &mut Command, video_output: &str) {
+        cmd.arg("--profile=sw-fast");
+        // 0 means "one thread per core", the mpv default for this option.
+        cmd.arg("--vd-lavc-threads=0");
+        cmd.arg("--cache-secs=10");
+        if video_output == "tct" {
+            cmd.arg("--really-quiet");
+        }
     }
 
     /// The mpv video outputs that draw inside a terminal, or `None` without mpv.
@@ -151,14 +170,15 @@ impl Player {
     }
 
     /// Plays a test clip inside the terminal: a moving box over one-pixel
-    /// lines, which only a full-resolution output can show.
+    /// lines, which only a full-resolution output can show. The clip lasts
+    /// three seconds and quits itself, so nothing waits on a keypress.
     pub fn test_video(command: Option<&str>, output: &str) -> Result<()> {
-        let status = Command::new(Self::terminal_program(command)?)
-            .arg(format!("--vo={output}"))
+        let mut cmd = Command::new(Self::terminal_program(command)?);
+        cmd.arg(format!("--vo={output}"))
             .args(["--ao=null", "--force-window=no", "--msg-level=all=no"])
-            .arg(format!("av://lavfi:{TEST_PATTERN}"))
-            .status()
-            .context("Failed to start mpv")?;
+            .arg(format!("av://lavfi:{TEST_PATTERN}"));
+        Self::smooth_in_terminal(&mut cmd, output);
+        let status = cmd.status().context("Failed to start mpv")?;
         anyhow::ensure!(
             status.success() || status.code() == Some(4),
             "mpv could not play the test video ({status})"

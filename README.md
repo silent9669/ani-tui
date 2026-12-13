@@ -3,7 +3,7 @@
 Stream anime from your terminal. Seven sources, one search, posters, and video
 that plays either in its own window or right inside the terminal.
 
-![Version](https://img.shields.io/badge/version-4.2.0-blue.svg)
+![Version](https://img.shields.io/badge/version-4.3.0-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg)
 
 ## Install
@@ -40,12 +40,17 @@ ani-tui --setup               # recheck what this terminal can show
 ani-tui --update              # update
 ```
 
-The first start asks a few questions about your terminal and saves the answers.
-Press `Esc` to skip. Everything can be changed later in Settings (`,`).
+The first start shows a splash, then asks a few questions about your terminal
+and saves the answers. Press `Esc` to skip. Everything can be changed later in
+Settings (`,`), which also has a `Run setup again` row.
+
+When a newer release is out, the status line offers it: `u` installs it, `d`
+dismisses it until the next start.
 
 ## Keys
 
-Press `?` or `F1` on any screen for the full list.
+Press `?` or `F1` on any screen for the full list. Every screen also keeps its
+main keys on the status line, right-aligned.
 
 | Screen | Keys |
 | ------ | ---- |

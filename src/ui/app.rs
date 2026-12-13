@@ -1,6 +1,7 @@
 //! Application state. Background tasks report back through `Msg`.
 
 use super::images::Covers;
+use super::intro;
 use super::library::{self, Title};
 use super::playback::{self, Job, Resolved};
 use super::screens;
@@ -63,6 +64,8 @@ pub enum Msg {
         event: PlayerEvent,
     },
     Update(String),
+    /// The self-update finished, with the version installed or why it failed.
+    Updated(Result<String, String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -187,6 +190,10 @@ pub struct App {
     pub(super) video_test: Option<String>,
     /// The row the source picker is on.
     pub(super) source_picked: usize,
+    /// The startup splash, while it lasts.
+    intro: Option<intro::Intro>,
+    /// A newer release found by the startup check.
+    pub(super) update: Option<String>,
     /// Set when a new poster style may need the terminal's answer.
     ask_terminal: bool,
     /// Old graphics stay on screen until it is cleared.
@@ -233,6 +240,8 @@ impl App {
             setup_requested: false,
             video_test: None,
             source_picked: 0,
+            intro: Some(intro::Intro::new()),
+            update: None,
             ask_terminal: false,
             clear_screen: false,
             info: HashMap::new(),
@@ -260,6 +269,21 @@ impl App {
     /// Shows the terminal setup again on start.
     pub fn request_setup(&mut self) {
         self.setup_requested = true;
+    }
+
+    /// Downloads and installs the newer release the check found. The result
+    /// arrives as a message, and a restart runs the new binary.
+    pub(super) fn update_now(&mut self) {
+        let Some(version) = self.update.clone() else {
+            return;
+        };
+        self.say(format!("Downloading ani-tui {version}..."));
+        let tx = self.tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let result =
+                crate::update::UpdateChecker::self_update().map_err(|error| format!("{error:#}"));
+            let _ = tx.send(Msg::Updated(result));
+        });
     }
 
     pub fn set_initial_search(&mut self, query: String) {
@@ -290,6 +314,24 @@ impl App {
         while !self.quit {
             self.drain().await;
             self.tick();
+            if self.intro.is_some() {
+                // The splash: drawn alone, any key ends it, nothing runs while
+                // it is up. The setup waits so it is not asked over the logo.
+                let version = crate::update::CURRENT_VERSION;
+                let (accent, dim) = (self.theme.heading(), self.theme.dim());
+                terminal.draw(|frame| intro::draw(accent, dim, version, frame))?;
+                let pressed = event::poll(Duration::from_millis(60))?
+                    && matches!(
+                        event::read()?,
+                        Event::Key(key) if key.kind != KeyEventKind::Release
+                    );
+                let timed_out = !pressed && self.intro.as_mut().is_some_and(|i| !i.tick());
+                if pressed || timed_out {
+                    self.intro = None;
+                    self.clear_screen = true;
+                }
+                continue;
+            }
             if std::mem::take(&mut self.setup_requested) {
                 let outputs = Player::terminal_outputs(self.config.player.command.as_deref());
                 let detected = self.covers.detect(outputs.as_deref());
@@ -1020,8 +1062,20 @@ impl App {
             }
             Msg::Player { job, event } => self.on_player(job, event).await,
             Msg::Update(version) => {
-                self.say(format!("ani-tui {version} is available: ani-tui --update"));
+                self.update = Some(version.clone());
+                self.say(format!(
+                    "ani-tui {version} is available · u updates now · d dismisses"
+                ));
             }
+            Msg::Updated(result) => match result {
+                Ok(version) => {
+                    self.update = None;
+                    self.say(format!(
+                        "ani-tui {version} installed · restart ani-tui to use it"
+                    ));
+                }
+                Err(error) => self.report(format!("Update failed: {error}")),
+            },
         }
     }
 
