@@ -662,12 +662,21 @@ pub fn open_here(url: &str) {
     } else if cfg!(windows) {
         let mut command = std::process::Command::new("cmd");
         command.args(["/C", "start", ""]);
+        // `start` gives the browser its own console unless it is told not to,
+        // which flashes a black window over the interface.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
         command
     } else {
         std::process::Command::new("xdg-open")
     };
     let _ = command
         .arg(url)
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn();

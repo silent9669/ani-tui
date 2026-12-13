@@ -39,18 +39,44 @@ pub fn log_path() -> PathBuf {
 /// The player to run: `ANI_TUI_PLAYER`, then the configured command, then
 /// the usual install locations. IINA cannot draw inside a terminal.
 pub fn resolve(configured: Option<&str>, in_terminal: bool) -> Result<String> {
-    let wanted = std::env::var("ANI_TUI_PLAYER")
-        .ok()
-        .or(configured.map(str::to_string))
-        .map(|command| command.trim().to_string())
-        .filter(|command| !command.is_empty() && !(in_terminal && is_iina(command)));
-    if let Some(command) = wanted {
-        return Ok(command);
+    let env_override = std::env::var("ANI_TUI_PLAYER").ok();
+    resolve_with(
+        env_override.as_deref(),
+        configured,
+        in_terminal,
+        &candidates(),
+        exists,
+    )
+}
+
+fn resolve_with(
+    env_override: Option<&str>,
+    configured: Option<&str>,
+    in_terminal: bool,
+    candidates: &[String],
+    mut is_usable: impl FnMut(&str) -> bool,
+) -> Result<String> {
+    for (source, raw) in [
+        ("ANI_TUI_PLAYER", env_override),
+        ("configured player command", configured),
+    ] {
+        let Some(command) = raw.map(str::trim).filter(|command| !command.is_empty()) else {
+            continue;
+        };
+        if in_terminal && is_iina(command) {
+            continue;
+        }
+        if is_usable(command) {
+            return Ok(command.to_string());
+        }
+        tracing::warn!("Ignoring unusable {source}: {command:?}");
     }
-    candidates()
-        .into_iter()
+
+    candidates
+        .iter()
         .filter(|candidate| !(in_terminal && is_iina(candidate)))
-        .find(|candidate| exists(candidate))
+        .find(|candidate| is_usable(candidate))
+        .cloned()
         .context(if cfg!(windows) {
             "mpv was not found. Install it with `winget install shinchiro.mpv`, or set ANI_TUI_PLAYER to the full path of mpv.exe."
         } else {
@@ -67,13 +93,26 @@ fn candidates() -> Vec<String> {
             .and_then(|exe| exe.parent().map(|dir| dir.join("mpv.exe")));
         let portable = std::env::var_os("LOCALAPPDATA")
             .map(|dir| PathBuf::from(dir).join(r"ani-tui\tools\mpv\mpv.exe"));
+        let program_files = std::env::var_os("ProgramFiles")
+            .map(|dir| PathBuf::from(dir).join(r"MPV Player\mpv.exe"));
+        let program_files_x86 = std::env::var_os("ProgramFiles(x86)")
+            .map(|dir| PathBuf::from(dir).join(r"MPV Player\mpv.exe"));
+        let winget_link = std::env::var_os("LOCALAPPDATA")
+            .map(|dir| PathBuf::from(dir).join(r"Microsoft\WinGet\Links\mpv.exe"));
         let scoop = std::env::var_os("USERPROFILE")
             .map(|dir| PathBuf::from(dir).join(r"scoop\apps\mpv\current\mpv.exe"));
         list.extend(
-            [beside, portable, scoop]
-                .into_iter()
-                .flatten()
-                .map(|path| path.display().to_string()),
+            [
+                beside,
+                portable,
+                program_files,
+                program_files_x86,
+                winget_link,
+                scoop,
+            ]
+            .into_iter()
+            .flatten()
+            .map(|path| path.display().to_string()),
         );
     }
     if cfg!(target_os = "macos") {
@@ -585,9 +624,92 @@ mod tests {
         );
     }
 
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_string()).collect()
+    }
+
     #[test]
     fn env_override_wins_unless_it_cannot_draw_here() {
         assert!(is_iina("/Applications/IINA.app/Contents/MacOS/iina-cli"));
         assert!(!is_iina("/usr/bin/mpv"));
+
+        let candidates = strings(&["/usr/bin/mpv"]);
+        let resolved = resolve_with(
+            Some("  /custom/mpv  "),
+            Some("/configured/mpv"),
+            false,
+            &candidates,
+            |_| true,
+        )
+        .unwrap();
+        assert_eq!(resolved, "/custom/mpv");
+    }
+
+    #[test]
+    fn corrupted_env_override_falls_back_to_configured_then_candidates() {
+        let winget_output =
+            "Found an existing package already installed.\nTrying to upgrade the installed package...";
+        let candidates = strings(&["mpv", r"C:\Program Files\MPV Player\mpv.exe"]);
+
+        let resolved = resolve_with(
+            Some(winget_output),
+            Some(r"D:\tools\mpv.exe"),
+            false,
+            &candidates,
+            |cmd| cmd == r"D:\tools\mpv.exe" || cmd == r"C:\Program Files\MPV Player\mpv.exe",
+        )
+        .unwrap();
+        assert_eq!(resolved, r"D:\tools\mpv.exe");
+
+        let resolved = resolve_with(
+            Some(winget_output),
+            Some(r"D:\missing\mpv.exe"),
+            true,
+            &candidates,
+            |cmd| cmd == r"C:\Program Files\MPV Player\mpv.exe",
+        )
+        .unwrap();
+        assert_eq!(resolved, r"C:\Program Files\MPV Player\mpv.exe");
+
+        let err = resolve_with(Some(winget_output), None, true, &candidates, |_| false);
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn iina_override_is_skipped_in_terminal_mode() {
+        let iina = "/Applications/IINA.app/Contents/MacOS/iina-cli";
+        let mpv = "/opt/homebrew/bin/mpv";
+        let candidates = strings(&[iina, mpv]);
+
+        let terminal_player =
+            resolve_with(Some(iina), None, true, &candidates, |cmd| cmd != iina).unwrap();
+        assert_eq!(terminal_player, mpv);
+
+        let terminal_even_if_usable = resolve_with(Some(iina), None, true, &candidates, |cmd| {
+            assert_ne!(cmd, iina, "IINA should be skipped before probing");
+            cmd == mpv
+        })
+        .unwrap();
+        assert_eq!(terminal_even_if_usable, mpv);
+
+        let window_player = resolve_with(Some(iina), None, false, &candidates, |_| true).unwrap();
+        assert_eq!(window_player, iina);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_candidates_include_standard_install_paths() {
+        let list = candidates();
+        for (var, suffix) in [
+            ("ProgramFiles", r"MPV Player\mpv.exe"),
+            ("ProgramFiles(x86)", r"MPV Player\mpv.exe"),
+            ("LOCALAPPDATA", r"Microsoft\WinGet\Links\mpv.exe"),
+            ("USERPROFILE", r"scoop\apps\mpv\current\mpv.exe"),
+        ] {
+            if let Some(base) = std::env::var_os(var) {
+                let expected = PathBuf::from(base).join(suffix).display().to_string();
+                assert!(list.contains(&expected), "missing {expected} in {list:?}");
+            }
+        }
     }
 }

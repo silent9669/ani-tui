@@ -63,28 +63,64 @@ if ($aniCommand) {
     Write-Status "         Open a new terminal or run: $binaryPath" "DarkGray"
 }
 
+function Test-ExistingFile {
+    param([string]$Path)
+
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        return $false
+    }
+
+    $exists = $false
+    try {
+        $exists = [bool](Test-Path -LiteralPath $Path -PathType Leaf -ErrorAction Stop)
+    } catch {
+        $exists = $false
+    }
+    return $exists
+}
+
 Write-Status ""
 Write-Status "mpv candidates:" "Yellow"
 $mpvCandidates = New-Object System.Collections.Generic.List[string]
+$configuredPlayer = $null
 if ($env:ANI_TUI_PLAYER) {
-    $mpvCandidates.Add($env:ANI_TUI_PLAYER)
+    $configuredPlayer = $env:ANI_TUI_PLAYER.Trim()
     Write-Status "  ANI_TUI_PLAYER: $env:ANI_TUI_PLAYER" "DarkGray"
+    if (Test-ExistingFile $configuredPlayer) {
+        $mpvCandidates.Add($configuredPlayer)
+    } else {
+        Write-Status "  [WARN] ANI_TUI_PLAYER is invalid or does not exist on disk (will be ignored)" "Red"
+    }
 } else {
     Write-Status "  ANI_TUI_PLAYER is not set in this terminal" "Yellow"
 }
 
 $mpvCommand = Get-Command mpv -ErrorAction SilentlyContinue
-if ($mpvCommand) {
+if ($mpvCommand -and $mpvCommand.Source) {
     $mpvCandidates.Add($mpvCommand.Source)
 }
 $mpvCandidates.Add((Join-Path $InstallDir "mpv.exe"))
 $mpvCandidates.Add((Join-Path $InstallDir "tools\mpv\mpv.exe"))
+if ($env:ProgramFiles) {
+    $mpvCandidates.Add((Join-Path $env:ProgramFiles "MPV Player\mpv.exe"))
+}
+if (${env:ProgramFiles(x86)}) {
+    $mpvCandidates.Add((Join-Path ${env:ProgramFiles(x86)} "MPV Player\mpv.exe"))
+}
+if ($env:LOCALAPPDATA) {
+    $mpvCandidates.Add((Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links\mpv.exe"))
+}
+if ($env:USERPROFILE) {
+    $mpvCandidates.Add((Join-Path $env:USERPROFILE "scoop\apps\mpv\current\mpv.exe"))
+}
 
 $foundMpv = $false
 foreach ($candidate in ($mpvCandidates | Select-Object -Unique)) {
-    if (Test-Path $candidate) {
+    if (Test-ExistingFile $candidate) {
         if (Test-VersionCommand $candidate) {
             $foundMpv = $true
+        } elseif ($configuredPlayer -and ($candidate -eq $configuredPlayer)) {
+            Write-Status "  [WARN] ANI_TUI_PLAYER exists but is not usable (will be ignored)" "Red"
         }
     } else {
         Write-Status "  [MISS] $candidate" "DarkGray"

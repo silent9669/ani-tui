@@ -112,23 +112,52 @@ function Test-ExecutableVersion {
     }
 }
 
+function Test-ExistingFile {
+    param([string]$Path)
+
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        return $false
+    }
+
+    $exists = $false
+    try {
+        $exists = [bool](Test-Path -LiteralPath $Path -PathType Leaf -ErrorAction Stop)
+    } catch {
+        $exists = $false
+    }
+    return $exists
+}
+
 function Resolve-MpvPath {
     $candidates = New-Object System.Collections.Generic.List[string]
 
     if ($env:ANI_TUI_PLAYER) {
-        $candidates.Add($env:ANI_TUI_PLAYER)
+        $candidates.Add($env:ANI_TUI_PLAYER.Trim())
     }
 
     $mpvCommand = Get-Command mpv -ErrorAction SilentlyContinue
-    if ($mpvCommand) {
+    if ($mpvCommand -and $mpvCommand.Source) {
         $candidates.Add($mpvCommand.Source)
     }
 
     $candidates.Add((Join-Path $InstallDir "mpv.exe"))
     $candidates.Add((Join-Path $InstallDir "tools\mpv\mpv.exe"))
 
+    if ($env:ProgramFiles) {
+        $candidates.Add((Join-Path $env:ProgramFiles "MPV Player\mpv.exe"))
+    }
+    if (${env:ProgramFiles(x86)}) {
+        $candidates.Add((Join-Path ${env:ProgramFiles(x86)} "MPV Player\mpv.exe"))
+    }
+    if ($env:LOCALAPPDATA) {
+        $candidates.Add((Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links\mpv.exe"))
+    }
+    if ($env:USERPROFILE) {
+        $candidates.Add((Join-Path $env:USERPROFILE "scoop\apps\mpv\current\mpv.exe"))
+    }
+
     foreach ($candidate in ($candidates | Select-Object -Unique)) {
-        if ((Test-Path $candidate) -and (Test-ExecutableVersion $candidate)) {
+        if ((Test-ExistingFile $candidate) -and (Test-ExecutableVersion $candidate)) {
             return $candidate
         }
     }
@@ -149,7 +178,7 @@ function Install-VisualCppRedistributable {
     }
 
     Write-Status "[..] Installing Visual C++ Redistributable with winget" "Cyan"
-    & winget install --id Microsoft.VCRedist.2015+.x64 --exact --silent --accept-source-agreements --accept-package-agreements
+    & winget install --id Microsoft.VCRedist.2015+.x64 --exact --silent --accept-source-agreements --accept-package-agreements | Out-Host
     if ($LASTEXITCODE -eq 0) {
         Write-Status "[OK] Visual C++ Redistributable installed" "Green"
     } else {
@@ -164,18 +193,20 @@ function Install-MpvWithWinget {
     }
 
     Write-Status "[..] Installing mpv with winget package shinchiro.mpv" "Cyan"
-    & winget install --id shinchiro.mpv --exact --silent --accept-source-agreements --accept-package-agreements
-    if ($LASTEXITCODE -ne 0) {
-        Write-Status "[WARN] winget mpv install returned exit code $LASTEXITCODE" "Yellow"
-        return $null
+    & winget install --id shinchiro.mpv --exact --silent --accept-source-agreements --accept-package-agreements | Out-Host
+    $wingetExit = $LASTEXITCODE
+    if ($wingetExit -ne 0) {
+        Write-Status "[WARN] winget mpv install returned exit code $wingetExit; checking installed mpv locations" "Yellow"
     }
 
-    $mpvCommand = Get-Command mpv -ErrorAction SilentlyContinue
-    if ($mpvCommand -and (Test-ExecutableVersion $mpvCommand.Source)) {
-        return $mpvCommand.Source
+    $resolved = Resolve-MpvPath
+    if ($resolved) {
+        return $resolved
     }
 
-    Write-Status "[WARN] winget completed, but mpv.exe was not visible in this session" "Yellow"
+    if ($wingetExit -eq 0) {
+        Write-Status "[WARN] winget completed, but mpv.exe was not visible in this session" "Yellow"
+    }
     return $null
 }
 
@@ -211,7 +242,7 @@ function Expand-MpvArchive {
     New-Item -ItemType Directory -Force -Path $Destination | Out-Null
 
     if (Test-Command "tar") {
-        & tar -xf $ArchivePath -C $Destination
+        & tar -xf $ArchivePath -C $Destination | Out-Host
         if ($LASTEXITCODE -eq 0) {
             return
         }
@@ -290,7 +321,13 @@ function Write-CmdWrapper {
     $wrapperPath = Join-Path $InstallDir "ani-tui.cmd"
     $wrapper = @'
 @echo off
-if "%ANI_TUI_PLAYER%"=="" if exist "%~dp0tools\mpv\mpv.exe" set "ANI_TUI_PLAYER=%~dp0tools\mpv\mpv.exe"
+if exist "%~dp0tools\mpv\mpv.exe" (
+    if not defined ANI_TUI_PLAYER (
+        set "ANI_TUI_PLAYER=%~dp0tools\mpv\mpv.exe"
+    ) else if not exist "%ANI_TUI_PLAYER%" (
+        set "ANI_TUI_PLAYER=%~dp0tools\mpv\mpv.exe"
+    )
+)
 "%~dp0ani-tui.exe" %*
 '@
 
@@ -320,6 +357,9 @@ if (-not $mpvPath -and -not $SkipDependencies) {
 }
 if (-not $mpvPath) {
     throw "mpv was not found. Install mpv or rerun without -SkipDependencies."
+}
+if (-not ($mpvPath -is [string]) -or [string]::IsNullOrWhiteSpace($mpvPath) -or -not (Test-Path -LiteralPath $mpvPath -PathType Leaf)) {
+    throw "Resolved mpv path is invalid or missing: $mpvPath"
 }
 
 [Environment]::SetEnvironmentVariable("ANI_TUI_PLAYER", $mpvPath, "User")

@@ -60,6 +60,37 @@ fn the_phone_reaches_the_address_ssh_came_in_on() {
     assert_ne!(token(), token());
 }
 
+#[test]
+fn the_page_prefers_hls_js_and_keeps_its_fallbacks() {
+    // Chrome and Edge answer "maybe" for HLS in `canPlayType` and then show a
+    // silent black screen, so hls.js must not wait for `!nativeHls()`: it goes
+    // first wherever MediaSource exists, and the browser's own HLS stays the
+    // way in on iOS, where MediaSource is missing.
+    assert!(PAGE.contains("Hls.isSupported()"));
+    assert!(PAGE.contains("window.MediaSource"));
+    assert!(PAGE.contains("if (window.MediaSource) return playJs(episode);"));
+    assert!(PAGE.contains("if (nativeHls()) return playNative(episode);"));
+    assert!(PAGE.contains("window.ManagedMediaSource"));
+    assert!(!PAGE.contains("!nativeHls()"));
+    assert!(!PAGE.contains("addEventListener(\"loadedmetadata\""));
+    // The hls.js failure callback is async: it answers only the episode that
+    // asked for the script, and native gets its one try instead of a loop.
+    assert!(PAGE.contains("const unsupported = () => {"));
+    assert!(PAGE.contains("if (!triedNative && nativeHls()) return playNative(episode);"));
+    // A fatal hls.js error, a script that will not load and a video error all
+    // end in a fallback or a readable message instead of a black screen.
+    for expected in [
+        "Hls.Events.ERROR",
+        "script.onerror",
+        "video.onerror",
+        "video.onloadedmetadata",
+        "video.src = episode.video",
+        "idle.textContent = text",
+    ] {
+        assert!(PAGE.contains(expected), "page.html lost {expected}");
+    }
+}
+
 /// A stand-in for a source's video host: it wants a referer, serves a
 /// playlist, a segment behind a fake header, and subtitles in SRT.
 async fn upstream() -> (String, tokio::task::JoinHandle<()>) {
