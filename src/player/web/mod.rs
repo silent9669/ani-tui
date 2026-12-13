@@ -14,12 +14,22 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use url::Url;
 
 const PAGE: &str = include_str!("page.html");
+/// hls.js 1.5.17 (Apache-2.0, see `hls.js-LICENSE`), served from here so the
+/// page plays without reaching a CDN.
+const HLS_JS: &str = include_str!("hls.min.js");
+/// How long a closed page has to come back before its episode ends. Pages
+/// ask every two seconds, and at once after a reload.
+const CLOSE_GRACE: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(5)
+};
 /// Request heads larger than this are refused.
 const HEAD_LIMIT: usize = 16 * 1024;
 
@@ -50,6 +60,10 @@ pub struct Server {
     token: String,
     port: u16,
     episode: Mutex<Option<Episode>>,
+    /// When a page last asked what to play.
+    polled: Mutex<Instant>,
+    /// The last position a page reported, so a reloaded page picks up there.
+    position: Mutex<(u64, f64)>,
     client: reqwest::Client,
     events: Events,
 }
@@ -70,6 +84,8 @@ impl Server {
             token: token(),
             port: listener.local_addr()?.port(),
             episode: Mutex::new(None),
+            polled: Mutex::new(Instant::now()),
+            position: Mutex::new((0, 0.0)),
             client: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(10))
                 .read_timeout(Duration::from_secs(30))
@@ -118,14 +134,28 @@ impl Server {
         Ok(())
     }
 
-    async fn respond(&self, request: Request, out: &mut (impl AsyncWrite + Unpin)) -> Result<()> {
+    async fn respond(
+        self: &Arc<Self>,
+        request: Request,
+        out: &mut (impl AsyncWrite + Unpin),
+    ) -> Result<()> {
         let prefix = format!("/{}", self.token);
         let Some(route) = request.path.strip_prefix(&prefix) else {
             return send(out, 404, "text/plain", b"Not found").await;
         };
         match (request.method.as_str(), route) {
             ("GET", "" | "/") => send(out, 200, "text/html; charset=utf-8", PAGE.as_bytes()).await,
+            ("GET", "/hls.js") => {
+                send(
+                    out,
+                    200,
+                    "text/javascript; charset=utf-8",
+                    HLS_JS.as_bytes(),
+                )
+                .await
+            }
             ("GET", "/now") => {
+                *self.polled.lock().expect("not poisoned") = Instant::now();
                 let body = self.now().to_string();
                 send(out, 200, "application/json", body.as_bytes()).await
             }
@@ -187,13 +217,42 @@ impl Server {
             }
             ("POST", "/event") => {
                 if let Ok(event) = serde_json::from_slice::<PageEvent>(&request.body) {
-                    if let Some(kind) = event.kind() {
-                        (self.events)(event.id, kind);
+                    match event.kind() {
+                        Some(WebEvent::Closed) => self.close_later(event.id),
+                        Some(kind @ WebEvent::Progress { position, .. }) => {
+                            *self.position.lock().expect("not poisoned") = (event.id, position);
+                            (self.events)(event.id, kind)
+                        }
+                        Some(kind) => (self.events)(event.id, kind),
+                        None => {}
                     }
                 }
                 send(out, 204, "text/plain", b"").await
             }
             _ => send(out, 404, "text/plain", b"Not found").await,
+        }
+    }
+
+    /// A closed page may only be reloading, so the episode ends only when no
+    /// page has asked for it again a moment later.
+    fn close_later(self: &Arc<Self>, id: u64) {
+        let server = self.clone();
+        let closed = Instant::now();
+        tokio::spawn(async move {
+            tokio::time::sleep(CLOSE_GRACE).await;
+            if *server.polled.lock().expect("not poisoned") < closed {
+                (server.events)(id, WebEvent::Closed);
+            }
+        });
+    }
+
+    fn resume_at(&self, id: u64, request: &PlayRequest) -> f64 {
+        let (seen, position) = *self.position.lock().expect("not poisoned");
+        let start = request.start_time.unwrap_or(0) as f64;
+        if seen == id {
+            position.max(start)
+        } else {
+            start
         }
     }
 
@@ -229,7 +288,7 @@ impl Server {
             "title": request.title,
             "video": format!("/{}/video?id={id}", self.token),
             "hls": !url.starts_with("http") || url.contains(".m3u8"),
-            "start": request.start_time.unwrap_or(0),
+            "start": self.resume_at(*id, request),
             "subtitles": subtitles,
             "skips": skips,
         })

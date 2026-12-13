@@ -1,6 +1,6 @@
 [package]
 name = "ani-tui"
-version = "5.1.0"
+version = "5.2.0"
 edition = "2021"
 authors = ["silent9669 <dev@silent9669.com>"]
 description = "Netflix-inspired TUI for anime streaming"

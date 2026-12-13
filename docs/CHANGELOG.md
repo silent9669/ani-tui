@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.2.0] - 2026-12-13
+### Changed
+- The browser player is rebuilt as a full-screen player with its own
+  controls, the same in every browser: play and pause, ten-second seeks, a
+  seek bar that shows what has loaded, volume, subtitles, picture in picture,
+  next episode and full screen, plus keyboard shortcuts, tap and double-tap on
+  phones, and lock-screen controls. In Safari the controls are Liquid Glass,
+  with AirPlay.
+- hls.js comes with ani-tui instead of a CDN, so the page plays on networks
+  that block it. Safari keeps its own HLS.
+- Subtitles move up while the controls show, instead of hiding under them.
+
+### Fixed
+- Reloading the page no longer ends the episode, and the reloaded page picks
+  up where it was.
+- Chrome could show every subtitle language at once.
+- On Windows, a broken `ANI_TUI_PLAYER` no longer stops mpv from being found,
+  and the installer and diagnostics cope with it.
+- Chrome and Edge no longer show a black screen for HLS streams: hls.js plays
+  them, with the browser's own HLS as the fallback.
+
 ## [5.1.0] - 2026-12-13
 ### Added
 - Watching on a phone or in a browser. A new **Browser** player serves a page

@@ -71,6 +71,10 @@ fn the_page_prefers_hls_js_and_keeps_its_fallbacks() {
     assert!(PAGE.contains("if (window.MediaSource) return playJs(episode);"));
     assert!(PAGE.contains("if (nativeHls()) return playNative(episode);"));
     assert!(PAGE.contains("window.ManagedMediaSource"));
+    // Safari keeps its own HLS, and hls.js comes from ani-tui, not a CDN.
+    assert!(PAGE.contains("if (isSafari && nativeHls()) return playNative(episode);"));
+    assert!(PAGE.contains("script.src = base + \"/hls.js\";"));
+    assert!(!PAGE.contains("https://"));
     assert!(!PAGE.contains("!nativeHls()"));
     assert!(!PAGE.contains("addEventListener(\"loadedmetadata\""));
     // The hls.js failure callback is async: it answers only the episode that
@@ -184,6 +188,12 @@ async fn serves_the_page_and_passes_the_stream_through_with_the_sources_headers(
         .await
         .unwrap()
         .contains("<video"));
+    let script = get(format!("{page}/hls.js")).await;
+    assert_eq!(
+        script.headers()["content-type"],
+        "text/javascript; charset=utf-8"
+    );
+    assert!(script.text().await.unwrap().contains("isSupported"));
     // Someone without the token gets nothing.
     let root = page.rsplit_once('/').unwrap().0;
     assert_eq!(get(format!("{root}/wrong/now")).await.status(), 404);
@@ -192,10 +202,10 @@ async fn serves_the_page_and_passes_the_stream_through_with_the_sources_headers(
     assert_eq!(
         (
             now["id"].as_u64(),
-            now["start"].as_u64(),
+            now["start"].as_f64(),
             now["hls"].as_bool()
         ),
-        (Some(7), Some(90), Some(true))
+        (Some(7), Some(90.0), Some(true))
     );
     assert_eq!(now["skips"][0][1], 190.0);
 
@@ -255,6 +265,42 @@ async fn serves_the_page_and_passes_the_stream_through_with_the_sources_headers(
             }
         )
     );
+
+    // A reloaded page starts where the last one was, not where ani-tui began.
+    let later = r#"{"id":7,"kind":"progress","position":700,"duration":1400}"#;
+    client
+        .post(format!("{page}/event"))
+        .body(later)
+        .send()
+        .await
+        .unwrap();
+    let now: serde_json::Value = get(format!("{page}/now")).await.json().await.unwrap();
+    assert_eq!(now["start"].as_f64(), Some(700.0));
+
+    // A reload closes the page and asks again at once: the episode goes on.
+    let closed = r#"{"id":7,"kind":"closed"}"#;
+    client
+        .post(format!("{page}/event"))
+        .body(closed)
+        .send()
+        .await
+        .unwrap();
+    get(format!("{page}/now")).await;
+    tokio::time::sleep(CLOSE_GRACE * 2).await;
+    assert!(!seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(_, e)| *e == WebEvent::Closed));
+    // Closed for good: nothing asks again.
+    client
+        .post(format!("{page}/event"))
+        .body(closed)
+        .send()
+        .await
+        .unwrap();
+    tokio::time::sleep(CLOSE_GRACE * 2).await;
+    assert_eq!(seen.lock().unwrap().last(), Some(&(7, WebEvent::Closed)));
 
     server.stop(7);
     assert!(get(format!("{page}/now"))

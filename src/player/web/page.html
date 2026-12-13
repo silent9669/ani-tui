@@ -3,47 +3,165 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#141414">
+<meta name="theme-color" content="#000000">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>ani-tui</title>
 <style>
-  :root { color-scheme: dark; }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: #141414; color: #e5e5e5; font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-  header { display: flex; align-items: center; gap: 16px; padding: max(12px, env(safe-area-inset-top)) 16px 12px; }
-  .logo { color: #e50914; font-weight: 800; letter-spacing: .5px; }
-  main { max-width: 1200px; margin: 0 auto; }
-  .screen { position: relative; background: #000; aspect-ratio: 16 / 9; width: 100%; }
-  video { position: absolute; inset: 0; width: 100%; height: 100%; background: #000; }
-  .idle { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #808080; text-align: center; padding: 24px; }
-  .info { padding: 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; justify-content: space-between; }
-  h1 { margin: 0; font-size: 20px; font-weight: 700; color: #fff; }
-  button { background: #fff; color: #000; border: 0; border-radius: 4px; padding: 10px 18px; font: inherit; font-weight: 700; cursor: pointer; }
+  :root { color-scheme: dark; --accent: #e50914; --text: #fff; --muted: rgba(255, 255, 255, .7); }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: #000; color: var(--text); overflow: hidden;
+    font: 15px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", sans-serif; }
   [hidden] { display: none !important; }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+  svg { width: 24px; height: 24px; fill: currentColor; display: block; }
+
+  .player { position: fixed; inset: 0; background: #000; user-select: none; -webkit-user-select: none; }
+  video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+  video::cue { font-size: clamp(15px, 2.6vw, 30px); background: rgba(0, 0, 0, .55); }
+  .player.hide-ui { cursor: none; }
+  /* Subtitles move up while the controls are showing, instead of hiding under them. */
+  video::-webkit-media-text-track-container { transition: transform .25s ease; }
+  .player:not(.hide-ui):not(.empty) video::-webkit-media-text-track-container { transform: translateY(-96px); }
+  .ui { transition: opacity .25s ease, transform .25s ease; }
+  .player.hide-ui .ui { opacity: 0; pointer-events: none; }
+  .player.hide-ui .top { transform: translateY(-8px); }
+  .player.hide-ui .controls { transform: translateY(8px); }
+
+  .top { position: absolute; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: 14px;
+    padding: max(14px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) 28px max(18px, env(safe-area-inset-left));
+    background: linear-gradient(rgba(0, 0, 0, .75), transparent); }
+  .logo { color: var(--accent); font-weight: 800; letter-spacing: .6px; flex: none; }
+  h1 { margin: 0; font-size: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .idle { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 32px;
+    text-align: center; color: var(--muted); font-size: 17px; }
+
+  .spinner { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; margin: -26px 0 0 -26px;
+    border: 4px solid rgba(255, 255, 255, .25); border-top-color: var(--text); border-radius: 50%; animation: spin .9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .big { position: absolute; left: 50%; top: 50%; width: 76px; height: 76px; margin: -38px 0 0 -38px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, .5); }
+  .big svg { width: 40px; height: 40px; }
+  .player.playing .big, .player.empty .big { display: none; }
+
+  .controls { position: absolute; left: 0; right: 0; bottom: 0;
+    padding: 40px max(18px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+    background: linear-gradient(transparent, rgba(0, 0, 0, .85)); }
+  .player.empty .controls { display: none; }
+  .panel { display: flex; flex-direction: column; gap: 6px; }
+  .row { display: flex; align-items: center; gap: 4px; }
+  .row button { width: 42px; height: 42px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex: none; }
+  .row button:hover { background: rgba(255, 255, 255, .12); }
+  .row button.on { color: var(--accent); }
+  .row .next { width: auto; padding: 0 14px; border-radius: 21px; gap: 6px; font-weight: 600; white-space: nowrap; }
+  .time { font-variant-numeric: tabular-nums; color: var(--muted); padding: 0 8px; white-space: nowrap; font-size: 14px; }
+  .spacer { flex: 1; }
+
+  .seek { position: relative; height: 22px; display: flex; align-items: center; }
+  .track { position: absolute; left: 0; right: 0; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, .25); overflow: hidden; transition: height .15s; }
+  .seek:hover .track { height: 6px; }
+  .buffered, .played { position: absolute; left: 0; top: 0; bottom: 0; width: 0; }
+  .buffered { background: rgba(255, 255, 255, .35); }
+  .played { background: var(--accent); }
+  .seek input { position: relative; width: 100%; height: 22px; margin: 0; background: transparent; -webkit-appearance: none; appearance: none; cursor: pointer; }
+  .seek input::-webkit-slider-runnable-track { background: transparent; height: 22px; }
+  .seek input::-moz-range-track { background: transparent; height: 22px; }
+  .seek input::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: 4px; border-radius: 50%; background: var(--accent); border: 0; }
+  .seek input::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--accent); border: 0; }
+
+  .toast { position: absolute; left: 50%; top: 18%; transform: translateX(-50%); padding: 10px 18px; border-radius: 22px;
+    background: rgba(0, 0, 0, .7); font-weight: 600; pointer-events: none; transition: opacity .3s; }
+
+  @media (max-width: 600px) {
+    .row button { width: 38px; height: 38px; }
+    .row .wide { display: none; }
+    .next span { display: none; }
+    .row .next { padding: 0 10px; }
+    h1 { font-size: 15px; }
+  }
+
+  /* Safari: Liquid Glass. Controls float in a translucent capsule that bends
+     the picture behind it, with a bright rim and a soft highlight on top. */
+  .safari { --accent: #fff; }
+  .safari .controls { background: linear-gradient(transparent, rgba(0, 0, 0, .35)); padding-top: 24px; }
+  .safari .top { background: none; }
+  .safari .logo { color: #e50914; }
+  .safari .glass { position: relative; isolation: isolate;
+    background: linear-gradient(135deg, rgba(255, 255, 255, .16), rgba(255, 255, 255, .06));
+    -webkit-backdrop-filter: blur(22px) saturate(190%) brightness(1.05); backdrop-filter: blur(22px) saturate(190%) brightness(1.05);
+    border: 1px solid rgba(255, 255, 255, .22);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .45), inset 0 -1px 1px rgba(255, 255, 255, .08), 0 10px 40px rgba(0, 0, 0, .35); }
+  .safari .glass::before { content: ""; position: absolute; inset: 0; border-radius: inherit; z-index: -1; pointer-events: none;
+    background: radial-gradient(120% 70% at 30% 0%, rgba(255, 255, 255, .22), transparent 60%); }
+  .safari .panel { max-width: 980px; margin: 0 auto; padding: 8px 14px 6px; border-radius: 30px; }
+  .safari .heading { padding: 7px 16px; border-radius: 20px; min-width: 0; }
+  .safari .big { width: 88px; height: 88px; margin: -44px 0 0 -44px; background-color: rgba(0, 0, 0, .22); }
+  .safari .toast { background-color: rgba(0, 0, 0, .25); }
+  .safari .row button:hover { background: rgba(255, 255, 255, .16); }
+  .safari .played { background: #fff; }
+  .safari .track { background: rgba(255, 255, 255, .22); }
+  .safari .row button.on { color: #fff; background: rgba(255, 255, 255, .22); }
+  .heading { min-width: 0; }
 </style>
 </head>
 <body>
-<header><span class="logo">ANI-TUI</span></header>
-<main>
-  <div class="screen">
-    <video id="video" controls playsinline preload="auto"></video>
-    <div class="idle" id="idle">Choose an episode in ani-tui</div>
+<div class="player empty" id="player">
+  <video id="video" playsinline webkit-playsinline x-webkit-airplay="allow" preload="auto"></video>
+  <div class="idle" id="idle">Choose an episode in ani-tui</div>
+  <div class="spinner" id="spinner" hidden></div>
+  <button class="big glass ui" id="big" aria-label="Play"><svg viewBox="0 0 24 24"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/></svg></button>
+  <div class="toast glass" id="toast" hidden></div>
+  <header class="top ui">
+    <span class="logo">ANI-TUI</span>
+    <div class="heading glass" id="heading" hidden><h1 id="title"></h1></div>
+  </header>
+  <div class="controls ui" id="controls">
+    <div class="panel glass">
+      <div class="seek">
+        <div class="track"><div class="buffered" id="buffered"></div><div class="played" id="played"></div></div>
+        <input type="range" id="seek" min="0" max="1000" step="1" value="0" aria-label="Seek">
+      </div>
+      <div class="row">
+        <button id="play" aria-label="Play"><svg viewBox="0 0 24 24"><path id="playIcon" d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/></svg></button>
+        <button id="back" aria-label="Back 10 seconds"><svg viewBox="0 0 24 24"><path d="M12 5V2L7 6l5 4V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z"/><text x="12" y="16.5" font-size="7" font-weight="700" text-anchor="middle">10</text></svg></button>
+        <button id="forward" aria-label="Forward 10 seconds"><svg viewBox="0 0 24 24"><path d="M12 5V2l5 4-5 4V7a6 6 0 1 0 6 6h2a8 8 0 1 1-8-8z"/><text x="12" y="16.5" font-size="7" font-weight="700" text-anchor="middle">10</text></svg></button>
+        <button id="mute" class="wide" aria-label="Mute"><svg viewBox="0 0 24 24"><path id="muteIcon" d="M4 9v6h4l5 5V4L8 9H4zm12.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg></button>
+        <span class="time" id="time">0:00 / 0:00</span>
+        <span class="spacer"></span>
+        <button id="cc" aria-label="Subtitles" hidden><svg viewBox="0 0 24 24"><path d="M19 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm-8 7H9.5v-.5h-2v3h2V13H11v1a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1zm7 0h-1.5v-.5h-2v3h2V13H18v1a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1z"/></svg></button>
+        <button id="airplay" aria-label="AirPlay" hidden><svg viewBox="0 0 24 24"><path d="M6 22h12l-6-6-6 6zM21 3H3a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4v-2H3V5h18v12h-4v2h4a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2z"/></svg></button>
+        <button id="pip" class="wide" aria-label="Picture in picture" hidden><svg viewBox="0 0 24 24"><path d="M19 11h-8v6h8v-6zm4 8V5a2 2 0 0 0-2-2H3a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h18a2 2 0 0 0 2-2zm-2 0H3V5h18v14z"/></svg></button>
+        <button id="next" class="next" aria-label="Next episode"><svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zm10-12v12h2V6h-2z"/></svg><span>Next episode</span></button>
+        <button id="full" aria-label="Full screen"><svg viewBox="0 0 24 24"><path id="fullIcon" d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg></button>
+      </div>
+    </div>
   </div>
-  <div class="info">
-    <h1 id="title"></h1>
-    <button id="next" hidden>Next episode</button>
-  </div>
-</main>
+</div>
 <script>
 const base = location.pathname.replace(/\/$/, "");
+const player = document.getElementById("player");
 const video = document.getElementById("video");
 const idle = document.getElementById("idle");
 const title = document.getElementById("title");
+const heading = document.getElementById("heading");
 const nextButton = document.getElementById("next");
+const spinner = document.getElementById("spinner");
+const toastBox = document.getElementById("toast");
+const seek = document.getElementById("seek");
+const $ = (id) => document.getElementById(id);
+// Safari proper, on a Mac, iPhone or iPad; not the other browsers built on WebKit.
+const ua = navigator.userAgent;
+const isSafari = /Safari\//.test(ua) && !/Chrome|Chromium|CriOS|FxiOS|EdgiOS|EdgA|Edg\/|OPR|OPiOS|Android/.test(ua);
+if (isSafari) document.documentElement.classList.add("safari");
 let current = null;
 let hls = null;
 let lastReport = 0;
 let skipped = new Set();
+// 0 is off, 1 the first subtitle track, and so on.
+let subtitle = 0;
 // An episode is tried at most twice: hls.js, then the browser's own HLS.
 let triedJs = false;
 let triedNative = false;
@@ -80,6 +198,7 @@ function message(text) {
   stop();
   idle.hidden = false;
   idle.textContent = text;
+  player.classList.add("empty");
 }
 
 // Not a `{ once: true }` listener: a failure and a retry would stack handlers
@@ -95,7 +214,7 @@ function oncePlayable(episode) {
 function withHlsJs(then, failed) {
   if (window.Hls) return then();
   const script = document.createElement("script");
-  script.src = "https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js";
+  script.src = base + "/hls.js";
   script.onload = then;
   script.onerror = () => { script.remove(); failed(); };
   document.head.appendChild(script);
@@ -150,9 +269,11 @@ function load(episode) {
   title.textContent = episode.title;
   document.title = episode.title;
   idle.hidden = true;
-  nextButton.hidden = false;
+  player.classList.remove("empty");
+  setMediaSession(episode);
   stop();
   video.querySelectorAll("track").forEach((track) => track.remove());
+  $("cc").hidden = !episode.subtitles.length;
   episode.subtitles.forEach((subtitle, index) => {
     const track = document.createElement("track");
     Object.assign(track, { kind: "subtitles", label: subtitle.label, srclang: subtitle.lang, src: subtitle.src, default: index === 0 });
@@ -160,15 +281,201 @@ function load(episode) {
     // Safari ignores `default` on tracks added by script.
     track.track.mode = index === 0 ? "showing" : "disabled";
   });
+  subtitle = episode.subtitles.length ? 1 : 0;
   // hls.js first wherever it can attach: Chrome, Edge, Brave and Firefox all
   // claim HLS support but play a black screen without it.
   if (!episode.hls) return playNative(episode);
+  // Safari has real HLS of its own, with AirPlay and better battery life.
+  if (isSafari && nativeHls()) return playNative(episode);
   if (window.MediaSource) return playJs(episode);
   // iOS Safari and iSH have no MediaSource but play HLS themselves, so the
   // stream stays untouched on a phone.
   if (nativeHls()) return playNative(episode);
   if (window.ManagedMediaSource) return playJs(episode);
   message("This browser cannot play the stream. Try Safari or Chrome.");
+}
+
+
+const ICONS = {
+  play: "M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z",
+  pause: "M7 4h3.5v16H7zM13.5 4H17v16h-3.5z",
+  sound: "M4 9v6h4l5 5V4L8 9H4zm12.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z",
+  muted: "M4 9v6h4l5 5V4L8 9H4zm16.6 3 2.1-2.1-1.4-1.4-2.1 2.1-2.1-2.1-1.4 1.4 2.1 2.1-2.1 2.1 1.4 1.4 2.1-2.1 2.1 2.1 1.4-1.4z",
+  full: "M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z",
+  exit: "M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z",
+};
+
+function clock(seconds) {
+  if (!isFinite(seconds)) seconds = 0;
+  const s = Math.floor(seconds % 60), m = Math.floor(seconds / 60) % 60, h = Math.floor(seconds / 3600);
+  const two = (n) => String(n).padStart(2, "0");
+  return h ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
+}
+
+let seeking = false;
+function refresh() {
+  const duration = video.duration || 0;
+  const time = seeking ? (seek.value / 1000) * duration : video.currentTime;
+  const playing = !video.paused && !video.ended;
+  player.classList.toggle("playing", playing);
+  $("playIcon").setAttribute("d", playing ? ICONS.pause : ICONS.play);
+  $("play").setAttribute("aria-label", playing ? "Pause" : "Play");
+  $("muteIcon").setAttribute("d", video.muted || video.volume === 0 ? ICONS.muted : ICONS.sound);
+  $("time").textContent = `${clock(time)} / ${clock(duration)}`;
+  const fraction = duration ? time / duration : 0;
+  $("played").style.width = `${fraction * 100}%`;
+  if (!seeking) seek.value = Math.round(fraction * 1000);
+  let buffered = 0;
+  for (let i = 0; i < video.buffered.length; i++) {
+    if (video.buffered.start(i) <= video.currentTime + 1) buffered = Math.max(buffered, video.buffered.end(i));
+  }
+  $("buffered").style.width = duration ? `${(buffered / duration) * 100}%` : "0";
+  heading.hidden = !title.textContent;
+}
+["timeupdate", "play", "pause", "progress", "durationchange", "volumechange", "ended", "loadedmetadata"].forEach((name) => video.addEventListener(name, refresh));
+
+function toggle() {
+  if (!current) return;
+  if (video.paused || video.ended) video.play().catch(() => {});
+  else video.pause();
+}
+function jump(seconds) {
+  if (!video.duration) return;
+  video.currentTime = Math.min(Math.max(0, video.currentTime + seconds), video.duration - 0.5);
+  toast(seconds > 0 ? `+${seconds}s` : `${seconds}s`);
+}
+
+let toastTimer = 0;
+function toast(text) {
+  toastBox.textContent = text;
+  toastBox.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toastBox.hidden = true; }, 1200);
+}
+
+// Controls fade out while the episode plays and come back on any movement.
+let hideTimer = 0;
+function showUi() {
+  player.classList.remove("hide-ui");
+  clearTimeout(hideTimer);
+  hideTimer = setTimeout(() => { if (!video.paused && !seeking) player.classList.add("hide-ui"); }, 2800);
+}
+player.addEventListener("mousemove", showUi);
+video.addEventListener("pause", showUi);
+video.addEventListener("play", showUi);
+
+// A tap shows or hides the controls; a double tap on either side seeks.
+let lastTap = { time: 0, x: 0 };
+let touched = false;
+video.addEventListener("touchend", (event) => {
+  touched = true;
+  const x = event.changedTouches[0].clientX;
+  const now = Date.now();
+  if (now - lastTap.time < 300 && Math.abs(x - lastTap.x) < 80) {
+    jump(x < innerWidth / 2 ? -10 : 10);
+    lastTap.time = 0;
+  } else {
+    lastTap = { time: now, x };
+    if (player.classList.contains("hide-ui")) showUi(); else player.classList.add("hide-ui");
+  }
+  event.preventDefault();
+}, { passive: false });
+video.addEventListener("click", () => { if (!touched) { toggle(); showUi(); } });
+video.addEventListener("dblclick", () => fullscreen());
+
+$("big").addEventListener("click", toggle);
+$("play").addEventListener("click", toggle);
+$("back").addEventListener("click", () => jump(-10));
+$("forward").addEventListener("click", () => jump(10));
+$("mute").addEventListener("click", () => { video.muted = !video.muted; });
+nextButton.addEventListener("click", () => report("next"));
+
+seek.addEventListener("input", () => { seeking = true; refresh(); showUi(); });
+seek.addEventListener("change", () => {
+  seeking = false;
+  if (video.duration) video.currentTime = (seek.value / 1000) * video.duration;
+});
+
+// Subtitles cycle through off and each track.
+function setSubtitle(index) {
+  const tracks = [...video.textTracks].filter((t) => t.kind === "subtitles");
+  subtitle = tracks.length ? index % (tracks.length + 1) : 0;
+  tracks.forEach((track, i) => { track.mode = i + 1 === subtitle ? "showing" : "disabled"; });
+  $("cc").classList.toggle("on", subtitle > 0);
+  return subtitle ? tracks[subtitle - 1].label : "Subtitles off";
+}
+$("cc").addEventListener("click", () => toast(setSubtitle(subtitle + 1)));
+// Loading resets the tracks to the browser's own choice, which in Chrome can
+// be every language at once.
+video.addEventListener("loadeddata", () => setSubtitle(subtitle));
+video.textTracks.addEventListener("addtrack", () => {
+  $("cc").hidden = !video.textTracks.length;
+  $("cc").classList.toggle("on", subtitle > 0);
+});
+
+// Full screen: the whole player where the browser allows it, the video
+// itself on iPhone, which only lets a video go full screen.
+function inFullscreen() { return document.fullscreenElement || document.webkitFullscreenElement; }
+function fullscreen() {
+  if (inFullscreen()) return (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+  const request = player.requestFullscreen || player.webkitRequestFullscreen;
+  if (request) return request.call(player);
+  if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
+}
+["fullscreenchange", "webkitfullscreenchange"].forEach((name) => document.addEventListener(name, () => {
+  $("fullIcon").setAttribute("d", inFullscreen() ? ICONS.exit : ICONS.full);
+}));
+$("full").addEventListener("click", fullscreen);
+$("full").hidden = !(player.requestFullscreen || player.webkitRequestFullscreen || video.webkitEnterFullscreen);
+
+if (window.WebKitPlaybackTargetAvailabilityEvent) {
+  video.addEventListener("webkitplaybacktargetavailabilitychanged", (event) => {
+    $("airplay").hidden = event.availability !== "available";
+  });
+  $("airplay").addEventListener("click", () => video.webkitShowPlaybackTargetPicker());
+}
+if (document.pictureInPictureEnabled || video.webkitSupportsPresentationMode) {
+  $("pip").hidden = false;
+  $("pip").addEventListener("click", () => {
+    if (video.webkitSupportsPresentationMode && !document.pictureInPictureEnabled) {
+      return video.webkitSetPresentationMode(video.webkitPresentationMode === "picture-in-picture" ? "inline" : "picture-in-picture");
+    }
+    if (document.pictureInPictureElement) document.exitPictureInPicture();
+    else video.requestPictureInPicture().catch(() => {});
+  });
+}
+
+video.addEventListener("waiting", () => { spinner.hidden = false; });
+["playing", "canplay", "pause", "error"].forEach((name) => video.addEventListener(name, () => { spinner.hidden = true; }));
+
+document.addEventListener("keydown", (event) => {
+  if (event.target.tagName === "INPUT" && event.key !== " ") return;
+  const actions = {
+    " ": toggle, k: toggle, ArrowLeft: () => jump(-10), ArrowRight: () => jump(10), j: () => jump(-10), l: () => jump(10),
+    m: () => { video.muted = !video.muted; }, f: fullscreen, c: () => toast(setSubtitle(subtitle + 1)), n: () => report("next"),
+    ArrowUp: () => { video.volume = Math.min(1, video.volume + 0.1); toast(`Volume ${Math.round(video.volume * 100)}%`); },
+    ArrowDown: () => { video.volume = Math.max(0, video.volume - 0.1); toast(`Volume ${Math.round(video.volume * 100)}%`); },
+  };
+  const action = actions[event.key];
+  if (!action) return;
+  event.preventDefault();
+  action();
+  showUi();
+});
+
+// Lock screen and headphone controls.
+function setMediaSession(episode) {
+  if (!("mediaSession" in navigator)) return;
+  navigator.mediaSession.metadata = new MediaMetadata({ title: episode.title, artist: "ani-tui" });
+}
+if ("mediaSession" in navigator) {
+  const handlers = {
+    play: () => video.play(), pause: () => video.pause(),
+    seekbackward: () => jump(-10), seekforward: () => jump(10), nexttrack: () => report("next"),
+  };
+  for (const [action, handler] of Object.entries(handlers)) {
+    try { navigator.mediaSession.setActionHandler(action, handler); } catch (_) {}
+  }
 }
 
 video.addEventListener("timeupdate", () => {
@@ -186,7 +493,6 @@ video.addEventListener("timeupdate", () => {
 });
 video.addEventListener("pause", () => report("progress"));
 video.addEventListener("ended", () => report("ended"));
-nextButton.addEventListener("click", () => report("next"));
 window.addEventListener("pagehide", () => report("closed"));
 
 async function poll() {
@@ -194,7 +500,7 @@ async function poll() {
     const response = await fetch(base + "/now", { cache: "no-store" });
     const episode = response.ok ? await response.json() : null;
     if (episode && (!current || episode.id !== current.id)) load(episode);
-    if (!episode && current && video.ended) { current = null; idle.hidden = false; nextButton.hidden = true; }
+    if (!episode && current && video.ended) { current = null; idle.hidden = false; idle.textContent = "Choose an episode in ani-tui"; player.classList.add("empty"); }
   } catch (_) {}
   setTimeout(poll, 2000);
 }
