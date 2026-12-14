@@ -29,8 +29,11 @@ Covers must be HTTPS, at most 10 MB, and are cached in the history database.
 
 Between the threads sits a one-frame mailbox: a frame still waiting when a newer one arrives is
 replaced. A terminal that draws slowly therefore shows fewer frames, evenly spaced and in time with
-the sound, instead of falling behind or stalling mpv. When frames are being skipped the picture is
-sent smaller (down to half size) and grows back once the terminal keeps up.
+the sound, instead of falling behind or stalling mpv. When encoding or writing cannot keep up,
+Kitty and iTerm2 get fewer pixels in the same cells. A Catmull-Rom filter keeps thin lines and
+subtitles from disappearing as the picture shrinks. Sharp and Native keep at least 640x360 when
+the original is that large. Detail returns gradually as soon as both stages have time to spare.
 
 `ani-tui --test-video [kitty|sixel|iterm2|blocks]` plays a test picture and prints how many frames
-mpv drew and how many reached the screen. Press `i` while watching for the same numbers live.
+mpv drew and how many reached the screen. Press `i` to swap the title below the video for live frame
+rates; press it again to restore the title.
