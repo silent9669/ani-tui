@@ -9,6 +9,11 @@
 use super::frames::RawFrame;
 use crate::config::TerminalVideo;
 use base64::{engine::general_purpose::STANDARD, Engine};
+use fast_image_resize::{
+    images::{TypedImage, TypedImageRef},
+    pixels::U8x3,
+    FilterType as ResizeFilter, ResizeAlg, ResizeOptions, Resizer,
+};
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 use std::io::Write;
@@ -46,6 +51,8 @@ pub enum Encoded {
 pub struct Encoder {
     output: TerminalVideo,
     rgb: Vec<u8>,
+    scaled: Vec<u8>,
+    resizer: Resizer,
     /// Which of the two Kitty ids is on screen.
     shown: Option<usize>,
 }
@@ -55,6 +62,8 @@ impl Encoder {
         Self {
             output,
             rgb: Vec::new(),
+            scaled: Vec::new(),
+            resizer: Resizer::new(),
             shown: None,
         }
     }
@@ -65,10 +74,21 @@ impl Encoder {
             TerminalVideo::Blocks => (1, 2),
             _ => target.cell,
         };
-        let place = fit((frame.width, frame.height), target.area, cell, upscale)?;
-        if self.output == TerminalVideo::Kitty && !target.compress {
-            // mpv's base64 is already what the terminal wants.
-            let size = (frame.width, frame.height);
+        let original = (frame.width, frame.height);
+        let place = fit(original, target.area, cell, upscale)?;
+        let size = match self.output {
+            TerminalVideo::Sixel => (
+                (u32::from(place.width) * u32::from(cell.0)).min(frame.width),
+                (u32::from(place.height) * u32::from(cell.1)).min(frame.height),
+            ),
+            TerminalVideo::Blocks => (u32::from(place.width), u32::from(place.height) * 2),
+            _ if target.scale < 100 => {
+                let scaled = |n: u32| (n * u32::from(target.scale.max(10)) / 100).max(2);
+                (scaled(frame.width), scaled(frame.height))
+            }
+            _ => original,
+        };
+        if size == original && self.output == TerminalVideo::Kitty && !target.compress {
             return Some(Encoded::Bytes(self.kitty(
                 size,
                 &frame.base64,
@@ -77,37 +97,34 @@ impl Encoder {
             )));
         }
         self.decode(frame)?;
-        let mut size = (frame.width, frame.height);
-        if upscale && target.scale < 100 && self.output != TerminalVideo::Blocks {
-            let scaled = |n: u32| (n * u32::from(target.scale.max(10)) / 100).max(2);
-            let smaller = (scaled(size.0), scaled(size.1));
-            self.rgb = resize(&self.rgb, size, smaller);
-            size = smaller;
-        }
+        let rgb = if size == original {
+            &self.rgb
+        } else {
+            // Filter before shrinking so a one-pixel stroke cannot fall between samples.
+            let src =
+                TypedImageRef::<U8x3>::from_buffer(frame.width, frame.height, &self.rgb).ok()?;
+            self.scaled.resize(size.0 as usize * size.1 as usize * 3, 0);
+            let mut dst = TypedImage::<U8x3>::from_buffer(size.0, size.1, &mut self.scaled).ok()?;
+            let options =
+                ResizeOptions::new().resize_alg(ResizeAlg::Convolution(ResizeFilter::CatmullRom));
+            self.resizer.resize_typed(&src, &mut dst, &options).ok()?;
+            &self.scaled
+        };
         Some(match self.output {
             TerminalVideo::Kitty => {
-                let png = encode_png(&self.rgb, size)?;
-                let data = STANDARD.encode(png);
-                Encoded::Bytes(self.kitty(size, data.as_bytes(), place, true))
+                let data = if target.compress {
+                    STANDARD.encode(encode_png(rgb, size)?)
+                } else {
+                    STANDARD.encode(rgb)
+                };
+                Encoded::Bytes(self.kitty(size, data.as_bytes(), place, target.compress))
             }
-            TerminalVideo::Iterm2 => Encoded::Bytes(iterm2(&self.rgb, size, place)?),
-            TerminalVideo::Sixel => {
-                let size = (
-                    u32::from(place.width) * u32::from(cell.0),
-                    u32::from(place.height) * u32::from(cell.1),
-                );
-                let size = (size.0.min(frame.width), size.1.min(frame.height));
-                let pixels = resize(&self.rgb, (frame.width, frame.height), size);
-                Encoded::Bytes(sixel(&pixels, size, place))
-            }
-            TerminalVideo::Blocks => {
-                let size = (u32::from(place.width), u32::from(place.height) * 2);
-                let pixels = resize(&self.rgb, (frame.width, frame.height), size);
-                Encoded::Cells {
-                    area: place,
-                    cells: blocks(&pixels, size, target.truecolor),
-                }
-            }
+            TerminalVideo::Iterm2 => Encoded::Bytes(iterm2(rgb, size, place)?),
+            TerminalVideo::Sixel => Encoded::Bytes(sixel(rgb, size, place)),
+            TerminalVideo::Blocks => Encoded::Cells {
+                area: place,
+                cells: blocks(rgb, size, target.truecolor),
+            },
         })
     }
 
@@ -185,31 +202,12 @@ pub fn fit(frame: (u32, u32), area: Rect, cell: (u16, u16), upscale: bool) -> Op
     })
 }
 
-/// Nearest-neighbour resampling; frames usually arrive at the size wanted.
-fn resize(rgb: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
-    if from == to {
-        return rgb.to_vec();
-    }
-    let (fw, fh) = (from.0 as usize, from.1 as usize);
-    let (tw, th) = (to.0 as usize, to.1 as usize);
-    let mut out = Vec::with_capacity(tw * th * 3);
-    for y in 0..th {
-        let row = (y * fh / th.max(1)).min(fh.saturating_sub(1)) * fw;
-        for x in 0..tw {
-            let at = (row + (x * fw / tw.max(1)).min(fw.saturating_sub(1))) * 3;
-            out.extend_from_slice(rgb.get(at..at + 3).unwrap_or(&[0, 0, 0]));
-        }
-    }
-    out
-}
-
-/// PNG with the fastest settings: on anime frames this is about 40% smaller
-/// than zlib on raw pixels, and several times quicker to make.
+/// A fixed Paeth filter avoids trying four filters for each scanline.
 fn encode_png(rgb: &[u8], size: (u32, u32)) -> Option<Vec<u8>> {
     use image::codecs::png::{CompressionType, FilterType, PngEncoder};
     let mut png = Vec::with_capacity(rgb.len() / 2);
     image::ImageEncoder::write_image(
-        PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive),
+        PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Paeth),
         rgb,
         size.0,
         size.1,
@@ -444,6 +442,40 @@ mod tests {
             image::load_from_memory(&payload(&text)).unwrap().width(),
             32
         );
+    }
+
+    #[test]
+    fn scaled_kitty_preserves_fine_strokes() {
+        let mut source = frame(32, 18, 0);
+        // Single-pixel strokes on alternating columns and rows should blend, not disappear.
+        let pixels: Vec<u8> = (0..18)
+            .flat_map(|y| (0..32).flat_map(move |x| [(x % 2) * 255, (y % 2) * 255, 51]))
+            .collect();
+        source.base64 = STANDARD.encode(pixels).into_bytes();
+        let mut dest = target(40, 20);
+        dest.scale = 50;
+        let mut encoder = Encoder::new(TerminalVideo::Kitty);
+        let mut previous = None;
+        for compress in [true, false] {
+            dest.compress = compress;
+            let text = String::from_utf8(bytes(encoder.encode(&source, &dest))).unwrap();
+            assert!(text.contains("s=16,v=9") && text.contains("c=40"));
+            let data = payload(&text);
+            let pixels = if compress {
+                image::load_from_memory(&data)
+                    .unwrap()
+                    .into_rgb8()
+                    .into_raw()
+            } else {
+                data
+            };
+            let [r, g, b] = pixels.as_chunks::<3>().0[4 * 16 + 8];
+            assert!(r.abs_diff(128) <= 4 && g.abs_diff(128) <= 4, "{r}, {g}");
+            assert_eq!(b, 51);
+            if let Some(first) = previous.replace(pixels.clone()) {
+                assert_eq!(pixels, first);
+            }
+        }
     }
 
     #[test]

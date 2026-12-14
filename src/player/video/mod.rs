@@ -53,7 +53,7 @@ pub struct Outcome {
     pub stats: Stats,
 }
 
-/// Frame counts, for the `i` overlay and the setup's verdict.
+/// Frame counts, for the `i` stats and the setup's verdict.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Stats {
     /// Frames mpv drew, and frames that reached the screen.
@@ -355,7 +355,7 @@ fn run(
         compress: options.compress,
         scale: 100,
     }));
-    let mut pace = Pace::default();
+    let mut pace = Pace::new(frame_px, options.quality);
 
     let reader = {
         let raw = raw.clone();
@@ -461,14 +461,20 @@ fn run(
                 target.lock().unwrap_or_else(|e| e.into_inner()).area = video_area(size.into());
                 redraw = true;
             }
-            let (decoded, _) = raw.counts();
-            if let Some(scale) = pace.check(decoded, stats.shown) {
+            let (decoded, skipped) = raw.counts();
+            stats.decoded = decoded;
+            stats.elapsed = started.elapsed();
+            stats.encode_time = Duration::from_micros(encode_micros.load(Ordering::Relaxed));
+            let skipped = skipped + encoded.counts().1;
+            let state = status.lock().unwrap_or_else(|e| e.into_inner());
+            let scale = pace.check(&stats, skipped, &state);
+            let snapshot = (redraw || last_draw.elapsed() >= Duration::from_millis(200))
+                .then(|| state.clone());
+            drop(state);
+            if let Some(scale) = scale {
                 target.lock().unwrap_or_else(|e| e.into_inner()).scale = scale;
             }
-            if redraw || last_draw.elapsed() >= Duration::from_millis(200) {
-                (stats.decoded, _) = raw.counts();
-                stats.elapsed = started.elapsed();
-                let snapshot = status.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(snapshot) = snapshot {
                 stats.mpv_dropped = snapshot.mpv_dropped;
                 let graphics = options.output != TerminalVideo::Blocks;
                 terminal.draw(|frame| {
@@ -498,10 +504,8 @@ fn run(
                     } else if let Some((at, grid)) = &cells {
                         draw_cells(frame, *at, grid);
                     }
-                    draw_bar(frame, &title, &snapshot, options.accent);
-                    if show_stats {
-                        draw_stats(frame, &stats, pace.recent, size, options);
-                    }
+                    let details = show_stats.then(|| stats_text(&stats, pace.recent, options));
+                    draw_bar(frame, &title, &snapshot, options.accent, details);
                 })?;
                 last_draw = Instant::now();
                 redraw = false;
@@ -527,74 +531,85 @@ fn run(
 /// once it can, so a slow terminal keeps its frame rate. Terminals that
 /// scale pictures show the smaller ones in the same cells.
 struct Pace {
-    since: Instant,
-    counted: (u64, u64),
-    /// Frames a second from mpv and to the screen, over the last second.
+    last: Stats,
+    skipped: u64,
+    observed_shown: u64,
+    first_loss: u64,
     recent: (f64, f64),
     scale: u8,
-    /// Seconds in a row with every frame shown.
-    steady: u32,
-    /// Seconds to wait before trying a larger size; doubles when one fails.
-    patience: u32,
-}
-
-impl Default for Pace {
-    fn default() -> Self {
-        Self {
-            since: Instant::now(),
-            counted: (0, 0),
-            recent: (0.0, 0.0),
-            scale: 100,
-            steady: 0,
-            patience: 8,
-        }
-    }
+    min_scale: u8,
 }
 
 impl Pace {
-    const STEPS: [u8; 4] = [100, 80, 64, 50];
+    fn new((width, height): (u32, u32), quality: VideoQuality) -> Self {
+        // Sharp and Native keep at least 640x360, or the whole smaller picture.
+        let min_scale = match quality {
+            VideoQuality::Sharp | VideoQuality::Native => (640u32 * 100)
+                .div_ceil(width.max(1))
+                .max((360u32 * 100).div_ceil(height.max(1))),
+            _ => (320u32 * 100).div_ceil(width.max(1)),
+        };
+        Self {
+            last: Stats::default(),
+            skipped: 0,
+            observed_shown: 0,
+            first_loss: 0,
+            recent: (0.0, 0.0),
+            scale: 100,
+            min_scale: min_scale.clamp(10, 100) as u8,
+        }
+    }
 
-    /// Called often; returns a new scale when it should change.
-    fn check(&mut self, decoded: u64, shown: u64) -> Option<u8> {
-        if self.since.elapsed() < Duration::from_secs(1) {
+    fn check(&mut self, stats: &Stats, skipped: u64, status: &Status) -> Option<u8> {
+        let idle = status.paused || status.buffering.is_some();
+        // Polling a busy encoder isn't another completed frame.
+        if !idle && stats.shown == self.observed_shown {
             return None;
         }
-        let (new, seen) = (
-            decoded - self.counted.0,
-            shown.saturating_sub(self.counted.1),
-        );
-        let seconds = self.since.elapsed().as_secs_f64();
+        self.observed_shown = stats.shown;
+        let elapsed = stats.elapsed - self.last.elapsed;
+        let new = stats.decoded - self.last.decoded;
+        let lost = skipped - self.skipped;
+        // Several replacements can happen during one blocked write.
+        if self.first_loss == 0 {
+            self.first_loss = lost;
+        }
+        let repeated = lost > self.first_loss;
+        if !idle && elapsed < Duration::from_secs(1) && (new < 8 || lost < 3 || !repeated) {
+            return None;
+        }
+        let seen = stats.shown - self.last.shown;
+        // Encoding and writing run in parallel; the busier stage limits throughput.
+        let busy = (stats.write_time - self.last.write_time)
+            .max(stats.encode_time - self.last.encode_time);
+        self.last = *stats;
+        self.skipped = skipped;
+        self.first_loss = 0;
+        if idle {
+            self.recent = (0.0, 0.0);
+            return None;
+        }
+        let seconds = elapsed.as_secs_f64().max(0.001);
         self.recent = (new as f64 / seconds, seen as f64 / seconds);
-        self.since = Instant::now();
-        self.counted = (decoded, shown);
-        // Paused or buffering: nothing to judge.
         if new < 8 {
             return None;
         }
-        let at = Self::STEPS
-            .iter()
-            .position(|s| *s == self.scale)
-            .unwrap_or(0);
-        let ratio = seen as f64 / new as f64;
-        if ratio < 0.9 && at + 1 < Self::STEPS.len() {
-            if self.steady >= self.patience {
-                self.patience = (self.patience * 2).min(120);
-            }
-            self.steady = 0;
-            self.scale = Self::STEPS[at + 1];
-            return Some(self.scale);
-        }
-        if ratio >= 0.98 {
-            self.steady += 1;
-            if self.steady >= self.patience && at > 0 {
-                self.steady = 0;
-                self.scale = Self::STEPS[at - 1];
-                return Some(self.scale);
-            }
+        let load = busy.as_secs_f64() / seconds;
+        let next = if repeated && load >= 0.75 {
+            // Work scales with pixel area. Leave 20% headroom for busier scenes.
+            let kept = new.saturating_sub(lost).max(1) as f64 / new as f64;
+            (f64::from(self.scale) * (kept * 0.8).sqrt()).round() as u8
+        } else if lost <= 1 && self.scale < 100 && load < 0.6 {
+            self.scale + self.scale.div_ceil(8)
         } else {
-            self.steady = 0;
+            return None;
+        };
+        let next = next.clamp(self.min_scale, 100);
+        if next == self.scale {
+            return None;
         }
-        None
+        self.scale = next;
+        Some(next)
     }
 }
 
@@ -632,7 +647,7 @@ fn control(code: KeyCode, modifiers: KeyModifiers) -> Option<Control> {
 }
 
 fn draw_cells(frame: &mut Frame, area: Rect, grid: &[(Color, Color)]) {
-    let bounds = frame.area();
+    let bounds = video_area(frame.area());
     let buffer = frame.buffer_mut();
     for (index, (top, bottom)) in grid.iter().enumerate() {
         let x = area.x + (index % usize::from(area.width.max(1))) as u16;
@@ -653,7 +668,13 @@ pub fn clock(seconds: f64) -> String {
     }
 }
 
-fn draw_bar(frame: &mut Frame, title: &str, status: &Status, accent: Color) {
+fn draw_bar(
+    frame: &mut Frame,
+    title: &str,
+    status: &Status,
+    accent: Color,
+    details: Option<String>,
+) {
     let area = frame.area();
     if area.height < BAR_ROWS {
         return;
@@ -681,6 +702,7 @@ fn draw_bar(frame: &mut Frame, title: &str, status: &Status, accent: Color) {
         .as_ref()
         .filter(|(_, at)| at.elapsed() < Duration::from_secs(2))
         .map(|(note, _)| note.clone());
+    let has_note = note.is_some();
     let right = match (note, status.paused) {
         (Some(note), _) => note,
         (None, true) => {
@@ -688,22 +710,35 @@ fn draw_bar(frame: &mut Frame, title: &str, status: &Status, accent: Color) {
         }
         (None, false) => String::new(),
     };
-    let left = Line::from(vec![
-        Span::styled(title.to_string(), Style::new().add_modifier(Modifier::BOLD)),
-        Span::styled(
-            if state.is_empty() {
-                state
-            } else {
-                format!("  {state}")
-            },
-            Style::new().fg(accent).add_modifier(Modifier::BOLD),
-        ),
-    ]);
+    let right = Line::styled(right, dim).right_aligned();
+    let state = Span::styled(
+        if state.is_empty() {
+            state
+        } else {
+            format!("  {state}")
+        },
+        Style::new().fg(accent).add_modifier(Modifier::BOLD),
+    );
     let room = usize::from(info.width);
-    let fits = left.width() + right.chars().count() + 2 <= room;
+    let heading = match details {
+        Some(mut text) => {
+            // Drop whole trailing stats fields before hiding playback feedback.
+            let reserved = state.width() + if has_note { right.width() + 2 } else { 0 };
+            while text.len() + reserved > room {
+                let Some((shorter, _)) = text.rsplit_once("  ") else {
+                    break;
+                };
+                text.truncate(shorter.len());
+            }
+            Span::styled(text, Style::new().fg(Color::Rgb(255, 255, 255)).bg(accent))
+        }
+        None => Span::styled(title, Style::new().add_modifier(Modifier::BOLD)),
+    };
+    let left = Line::from(vec![heading, state]);
+    let fits = left.width() + right.width() + 2 <= room;
     frame.render_widget(left, info);
     if fits {
-        frame.render_widget(Line::styled(right, dim).right_aligned(), info);
+        frame.render_widget(right, info);
     }
 
     let (now, total) = (clock(status.position), clock(status.duration));
@@ -722,41 +757,24 @@ fn draw_bar(frame: &mut Frame, title: &str, status: &Status, accent: Color) {
     frame.render_widget(line, progress);
 }
 
-fn draw_stats(
-    frame: &mut Frame,
-    stats: &Stats,
-    recent: (f64, f64),
-    size: ratatui::layout::Size,
-    options: &Options,
-) {
+fn stats_text(stats: &Stats, recent: (f64, f64), options: &Options) -> String {
     let (input, output) = recent;
-    let average = |total: u64| total / stats.shown.max(1);
-    let text = format!(
-        " {:?} {:?}  mpv {input:.1} fps  shown {output:.1} fps  {:.0}%  {} KB/frame  write {} ms  mpv dropped {} ",
+    let shown = stats.shown.max(1);
+    format!(
+        "{output:.1} fps shown  mpv {input:.1} fps  {:.0}% delivered  {:?} {:?}  {} KB/frame  write {} ms  mpv dropped {}",
+        stats.delivered() * 100.0,
         options.output,
         options.quality,
-        stats.delivered() * 100.0,
-        average(stats.bytes) / 1024,
-        (stats.write_time.as_millis() as u64) / stats.shown.max(1),
+        stats.bytes / shown / 1024,
+        stats.write_time.as_millis() / u128::from(shown),
         stats.mpv_dropped,
-    );
-    let width = (text.chars().count() as u16).min(size.width);
-    let area = Rect::new(size.width - width, 0, width, 1);
-    frame.render_widget(ratatui::widgets::Clear, area);
-    frame.render_widget(
-        Line::styled(
-            text,
-            Style::new()
-                .fg(Color::Rgb(255, 255, 255))
-                .bg(options.accent),
-        ),
-        area,
-    );
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::{backend::TestBackend, Terminal};
 
     fn options(output: TerminalVideo, quality: VideoQuality) -> Options {
         Options {
@@ -796,24 +814,236 @@ mod tests {
     }
 
     #[test]
-    fn pace_shrinks_when_frames_are_skipped_and_grows_back() {
-        let mut pace = Pace::default();
-        let tick = |pace: &mut Pace, decoded: u64, shown: u64| {
-            pace.since = Instant::now() - Duration::from_secs(2);
-            pace.check(decoded, shown)
+    fn short_stalls_keep_detail() {
+        let mut pace = Pace::new((1472, 828), VideoQuality::Native);
+        let stats = Stats {
+            elapsed: Duration::from_secs(1),
+            decoded: 24,
+            shown: 21,
+            write_time: Duration::from_millis(300),
+            ..Default::default()
         };
-        assert_eq!(tick(&mut pace, 24, 12), Some(80));
-        assert_eq!(tick(&mut pace, 48, 24), Some(64));
-        // Paused: nothing changes.
-        assert_eq!(tick(&mut pace, 50, 26), None);
-        let (mut decoded, mut shown) = (50, 26);
-        let mut grown = None;
-        for _ in 0..8 {
-            decoded += 24;
-            shown += 24;
-            grown = grown.or(tick(&mut pace, decoded, shown));
+        assert_eq!(pace.check(&stats, 3, &Status::default()), None);
+    }
+
+    #[test]
+    fn a_single_blocked_write_does_not_lower_detail() {
+        let mut pace = Pace::new((1472, 828), VideoQuality::Native);
+        let mut stats = Stats {
+            elapsed: Duration::from_millis(320),
+            decoded: 8,
+            shown: 4,
+            write_time: Duration::from_millis(250),
+            ..Default::default()
+        };
+        // Three frames were replaced during just one write.
+        assert_eq!(pace.check(&stats, 3, &Status::default()), None);
+        stats.elapsed = Duration::from_secs(1);
+        stats.decoded = 24;
+        stats.shown = 21;
+        stats.write_time = Duration::from_millis(800);
+        assert_eq!(pace.check(&stats, 3, &Status::default()), None);
+    }
+
+    #[test]
+    fn polling_a_blocked_encoder_does_not_count_as_repeated_loss() {
+        let mut pace = Pace::new((1472, 828), VideoQuality::Native);
+        let mut stats = Stats {
+            elapsed: Duration::from_millis(160),
+            decoded: 4,
+            shown: 3,
+            encode_time: Duration::from_millis(140),
+            ..Default::default()
+        };
+        assert_eq!(pace.check(&stats, 0, &Status::default()), None);
+        for skipped in 1..=3 {
+            stats.elapsed += Duration::from_millis(40);
+            stats.decoded += 1;
+            assert_eq!(pace.check(&stats, skipped, &Status::default()), None);
         }
-        assert_eq!(grown, Some(80));
+        stats.elapsed += Duration::from_millis(40);
+        stats.decoded += 1;
+        stats.shown += 1;
+        stats.encode_time = Duration::from_millis(300);
+        assert_eq!(pace.check(&stats, 3, &Status::default()), None);
+    }
+
+    #[test]
+    fn pauses_and_buffering_are_not_spare_capacity() {
+        for property in ["pause", "paused-for-cache"] {
+            let mut pace = Pace::new((1280, 720), VideoQuality::Sharp);
+            pace.scale = 60;
+            let mut status = Status::default();
+            let mut stats = Stats {
+                elapsed: Duration::from_millis(500),
+                decoded: 12,
+                shown: 12,
+                write_time: Duration::from_millis(450),
+                ..Default::default()
+            };
+            assert_eq!(pace.check(&stats, 0, &status), None);
+            status.on(&serde_json::json!({"name":property,"data":true}));
+            stats.elapsed += Duration::from_millis(500);
+            assert_eq!(pace.check(&stats, 0, &status), None, "{property}");
+            status.on(&serde_json::json!({"name":property,"data":false}));
+            for _ in 0..2 {
+                stats.elapsed += Duration::from_millis(500);
+                stats.decoded += 12;
+                stats.shown += 12;
+                stats.write_time += Duration::from_millis(450);
+                assert_eq!(pace.check(&stats, 0, &status), None);
+            }
+        }
+    }
+
+    #[test]
+    fn sharp_and_native_preserve_detail_under_load() {
+        for (width, height, quality) in [
+            (1280, 720, VideoQuality::Sharp),
+            (1280, 718, VideoQuality::Sharp),
+            (1472, 828, VideoQuality::Native),
+            (1920, 1080, VideoQuality::Native),
+            (512, 288, VideoQuality::Native),
+        ] {
+            let mut pace = Pace::new((width, height), quality);
+            let mut stats = Stats::default();
+            for n in 1..=4 {
+                stats.elapsed += Duration::from_millis(400);
+                stats.write_time += Duration::from_millis(380);
+                stats.decoded += 10;
+                stats.shown += 2;
+                pace.check(&stats, 8 * n, &Status::default());
+            }
+            let scale = u32::from(pace.scale);
+            assert!(
+                width * scale / 100 >= width.min(640),
+                "{quality:?} at {scale}%"
+            );
+            assert!(height * scale / 100 >= height.min(360));
+            assert_eq!(scale == 100, width < 640);
+        }
+    }
+
+    #[test]
+    fn pace_reacts_to_heavy_loss_in_less_than_a_second() {
+        let mut pace = Pace::new((1920, 1080), VideoQuality::Native);
+        let first = Stats {
+            elapsed: Duration::from_millis(160),
+            decoded: 4,
+            shown: 1,
+            encode_time: Duration::from_millis(150),
+            ..Default::default()
+        };
+        assert_eq!(pace.check(&first, 3, &Status::default()), None);
+        let stats = Stats {
+            elapsed: Duration::from_millis(400),
+            decoded: 10,
+            shown: 3,
+            encode_time: Duration::from_millis(380),
+            ..Default::default()
+        };
+        assert!(pace.check(&stats, 7, &Status::default()).unwrap_or(100) < 50);
+    }
+
+    #[test]
+    fn stats_leave_room_for_playback_feedback() {
+        let mut terminal = Terminal::new(TestBackend::new(80, 6)).unwrap();
+        let opts = options(TerminalVideo::Kitty, VideoQuality::Native);
+        for (buffering, state) in [(None, "Paused"), (Some(40), "Buffering 40%")] {
+            let status = Status {
+                paused: true,
+                buffering,
+                note: Some(("Subtitles: Vietnamese".into(), Instant::now())),
+                ..Default::default()
+            };
+            terminal
+                .draw(|frame| {
+                    let text = stats_text(&Stats::default(), (24.0, 21.5), &opts);
+                    draw_bar(frame, "Episode", &status, opts.accent, Some(text));
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let row: String = (0..80).map(|x| buffer[(x, 4)].symbol()).collect();
+            assert!(row.contains("21.5 fps shown") && row.contains("mpv 24.0 fps"));
+            assert!(
+                row.contains(state) && row.contains("Subtitles: Vietnamese"),
+                "{row}"
+            );
+        }
+    }
+
+    #[test]
+    fn stats_replace_the_title_below_the_picture_and_toggle_off() {
+        let mut terminal = Terminal::new(TestBackend::new(40, 6)).unwrap();
+        let opts = options(TerminalVideo::Kitty, VideoQuality::Native);
+        for show in [true, false] {
+            terminal
+                .draw(|frame| {
+                    let details = show.then(|| stats_text(&Stats::default(), (24.0, 21.5), &opts));
+                    draw_bar(frame, "Episode", &Status::default(), opts.accent, details);
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let row = |y: u16| {
+                (0..40u16)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            };
+            assert!((0..4).all(|y| row(y).trim().is_empty()));
+            assert_eq!(row(4).contains("21.5"), show);
+            assert_eq!(row(4).contains("24.0"), show);
+            assert_eq!(row(4).contains("Episode"), !show);
+            assert!(row(5).contains("00:00"));
+        }
+    }
+
+    #[test]
+    fn pace_recovers_only_with_spare_capacity() {
+        let mut pace = Pace::new((1280, 720), VideoQuality::Sharp);
+        let mut stats = Stats {
+            decoded: 24,
+            shown: 21,
+            elapsed: Duration::from_secs(1),
+            ..Default::default()
+        };
+        // The last three frames are in flight, not skipped.
+        assert_eq!(pace.check(&stats, 0, &Status::default()), None);
+        stats.elapsed += Duration::from_millis(250);
+        stats.decoded += 6;
+        stats.shown += 2;
+        stats.write_time += Duration::from_millis(240);
+        assert_eq!(pace.check(&stats, 4, &Status::default()), None);
+        stats.elapsed += Duration::from_millis(750);
+        stats.decoded += 18;
+        stats.shown += 4;
+        stats.write_time += Duration::from_millis(710);
+        let reduced = pace.check(&stats, 18, &Status::default()).unwrap();
+        stats.elapsed += Duration::from_secs(2);
+        assert_eq!(
+            pace.check(
+                &stats,
+                18,
+                &Status {
+                    paused: true,
+                    ..Status::default()
+                }
+            ),
+            None
+        ); // paused
+        for _ in 0..8 {
+            stats.elapsed += Duration::from_secs(1);
+            stats.decoded += 24;
+            stats.shown += 24;
+            stats.write_time += Duration::from_millis(900);
+            assert_eq!(pace.check(&stats, 18, &Status::default()), None);
+        }
+        // One isolated skip must not hold detail down for the rest of a scene.
+        stats.elapsed += Duration::from_secs(1);
+        stats.decoded += 24;
+        stats.shown += 23;
+        stats.write_time += Duration::from_millis(200);
+        pace.check(&stats, 19, &Status::default());
+        assert!(pace.scale > reduced);
     }
 
     #[test]
@@ -825,6 +1055,10 @@ mod tests {
         assert!(matches!(
             control(KeyCode::Char('n'), KeyModifiers::NONE),
             Some(Control::Next)
+        ));
+        assert!(matches!(
+            control(KeyCode::Char('i'), KeyModifiers::NONE),
+            Some(Control::Stats)
         ));
         let Some(Control::Mpv(seek)) = control(KeyCode::Right, KeyModifiers::NONE) else {
             panic!("right should seek");
