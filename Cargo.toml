@@ -54,7 +54,7 @@ regex = "1.10"
 base64 = "0.22"
 
 # Self-update support
-self_update = { version = "1.0.0-rc.6", features = ["archive-tar", "archive-zip", "compression-tar-gz"] }
+self_update = { version = "1.0.0-rc.6", features = ["archive-tar", "compression-zip-deflate", "compression-tar-gz"] }
 semver = "1.0"
 
 # Request signing and decoding
