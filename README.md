@@ -3,7 +3,7 @@
 Stream anime from your terminal. Seven sources, one search, posters, and video
 that plays in its own window, right inside the terminal, or on your phone.
 
-![Version](https://img.shields.io/badge/version-5.2.0-blue.svg)
+![Version](https://img.shields.io/badge/version-5.3.0-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS-lightgrey.svg)
 
 ![Home: the show you are on, with rows of posters](docs/screenshots/home.jpg)

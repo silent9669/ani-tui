@@ -46,6 +46,7 @@
     display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, .5); }
   .big svg { width: 40px; height: 40px; }
   .player.playing .big, .player.empty .big { display: none; }
+  .player.hide-ui .big { opacity: 1; pointer-events: auto; }
 
   .controls { position: absolute; left: 0; right: 0; bottom: 0;
     padding: 40px max(18px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
@@ -271,6 +272,7 @@ function load(episode) {
   idle.hidden = true;
   player.classList.remove("empty");
   setMediaSession(episode);
+  showUi();
   stop();
   video.querySelectorAll("track").forEach((track) => track.remove());
   $("cc").hidden = !episode.subtitles.length;
@@ -353,14 +355,24 @@ function toast(text) {
   toastTimer = setTimeout(() => { toastBox.hidden = true; }, 1200);
 }
 
-// Controls fade out while the episode plays and come back on any movement.
+// Controls fade out three seconds after the last touch, click, key or mouse
+// movement, playing or paused; a paused episode keeps its play button.
+const HIDE_AFTER = 3000;
 let hideTimer = 0;
 function showUi() {
   player.classList.remove("hide-ui");
   clearTimeout(hideTimer);
-  hideTimer = setTimeout(() => { if (!video.paused && !seeking) player.classList.add("hide-ui"); }, 2800);
+  hideTimer = setTimeout(hideUi, HIDE_AFTER);
 }
-player.addEventListener("mousemove", showUi);
+function hideUi() {
+  clearTimeout(hideTimer);
+  if (seeking) return showUi();
+  player.classList.add("hide-ui");
+}
+// Only a real mouse: phones send a mouse move after every tap.
+player.addEventListener("pointermove", (event) => { if (event.pointerType === "mouse") showUi(); });
+$("controls").addEventListener("pointerdown", showUi);
+$("big").addEventListener("pointerdown", showUi);
 video.addEventListener("pause", showUi);
 video.addEventListener("play", showUi);
 
@@ -376,7 +388,7 @@ video.addEventListener("touchend", (event) => {
     lastTap.time = 0;
   } else {
     lastTap = { time: now, x };
-    if (player.classList.contains("hide-ui")) showUi(); else player.classList.add("hide-ui");
+    if (player.classList.contains("hide-ui")) showUi(); else hideUi();
   }
   event.preventDefault();
 }, { passive: false });
@@ -391,8 +403,15 @@ $("mute").addEventListener("click", () => { video.muted = !video.muted; });
 nextButton.addEventListener("click", () => report("next"));
 
 seek.addEventListener("input", () => { seeking = true; refresh(); showUi(); });
+// A drag can end without "change" (a finger that slides off), so letting go
+// ends it too.
+["pointerup", "pointercancel", "touchend"].forEach((name) => seek.addEventListener(name, () => {
+  if (seeking) seek.dispatchEvent(new Event("change"));
+}));
 seek.addEventListener("change", () => {
+  if (!seeking) return;
   seeking = false;
+  showUi();
   if (video.duration) video.currentTime = (seek.value / 1000) * video.duration;
 });
 

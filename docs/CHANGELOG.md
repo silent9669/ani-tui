@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.3.0] - 2026-12-14
+### Changed
+- Terminal playback stays sharp on slow terminals. The picture shrinks and
+  grows back within a second of the terminal falling behind or catching up,
+  downscaled frames keep thin lines and subtitles, Sharp and Native never drop
+  below 640x360 when the source allows, and the `i` stats sit below the video.
+- The browser player's controls hide three seconds after the last touch,
+  click, key or mouse movement, also while paused; a paused episode keeps its
+  play button.
+
+### Fixed
+- In-app updates on Windows could not unpack the release ZIP.
+- Dragging the seek bar on a phone could leave the controls stuck on screen.
+
 ## [5.2.0] - 2026-12-13
 ### Changed
 - The browser player is rebuilt as a full-screen player with its own

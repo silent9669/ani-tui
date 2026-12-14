@@ -75,6 +75,8 @@ fn the_page_prefers_hls_js_and_keeps_its_fallbacks() {
     assert!(PAGE.contains("if (isSafari && nativeHls()) return playNative(episode);"));
     assert!(PAGE.contains("script.src = base + \"/hls.js\";"));
     assert!(!PAGE.contains("https://"));
+    // Controls hide three seconds after the last interaction.
+    assert!(PAGE.contains("const HIDE_AFTER = 3000;"));
     assert!(!PAGE.contains("!nativeHls()"));
     assert!(!PAGE.contains("addEventListener(\"loadedmetadata\""));
     // The hls.js failure callback is async: it answers only the episode that
