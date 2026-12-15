@@ -1,6 +1,6 @@
 [package]
 name = "ani-tui"
-version = "5.3.0"
+version = "5.4.0"
 edition = "2021"
 authors = ["silent9669 <dev@silent9669.com>"]
 description = "Netflix-inspired TUI for anime streaming"
@@ -62,6 +62,10 @@ semver = "1.0"
 hmac = "0.12"
 md-5 = "0.10"
 unicode-width = "0.2.3"
+aes = "0.8.4"
+cbc = { version = "0.1.2", features = ["alloc"] }
+aes-gcm = "0.10.3"
+sha2 = "0.10.9"
 
 [profile.release]
 opt-level = 3

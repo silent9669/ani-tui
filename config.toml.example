@@ -11,6 +11,9 @@ animegg = true   # English
 moviebox = true  # English
 kkphim = true    # Vietnamese
 vsmov = true     # Vietnamese
+animehay = true  # Vietnamese
+nguonc = true    # Vietnamese
+megaplay = true  # English, English dub
 
 [player]
 mode = "window"            # "window", "terminal" (video inside the terminal) or "browser" (a page, e.g. on a phone)

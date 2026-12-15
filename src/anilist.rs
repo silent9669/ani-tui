@@ -22,6 +22,8 @@ pub struct Info {
     pub color: Option<String>,
     pub genres: Vec<String>,
     pub episodes: Option<u32>,
+    /// Episodes out so far, while it airs.
+    pub aired: Option<u32>,
     pub year: Option<u32>,
     pub format: Option<String>,
     pub airing: bool,
@@ -139,6 +141,9 @@ fn parse(media: &Value) -> Option<Info> {
             .filter_map(|g| g.as_str().map(str::to_string))
             .collect(),
         episodes: media["episodes"].as_u64().map(|n| n as u32),
+        aired: media["nextAiringEpisode"]["episode"]
+            .as_u64()
+            .map(|n| n.saturating_sub(1) as u32),
         year: media["seasonYear"].as_u64().map(|n| n as u32),
         format: media["format"].as_str().map(format_name),
         airing: media["status"] == "RELEASING",

@@ -64,18 +64,27 @@ pub fn draw(app: &mut App, frame: &mut Frame, area: Rect) {
 
     // Language chips beside it.
     let chips: Vec<Span> = [
-        (None, "All"),
-        (Some(Language::English), "English"),
-        (Some(Language::Vietnamese), "Vietnamese"),
+        (None, "All", ""),
+        (Some(Language::English), "English", theme.symbols.flag_en),
+        (
+            Some(Language::Vietnamese),
+            "Vietnamese",
+            theme.symbols.flag_vi,
+        ),
     ]
     .into_iter()
-    .flat_map(|(language, label)| {
+    .flat_map(|(language, label, flag)| {
         let style = if app.search.filter == language {
             theme.primary_button()
         } else {
             theme.secondary_button()
         };
-        [widgets::button(label, style), Span::raw(" ")]
+        let label = if flag.is_empty() {
+            label.to_string()
+        } else {
+            format!("{flag} {label}")
+        };
+        [widgets::button(&label, style), Span::raw(" ")]
     })
     .collect();
     let chips = Line::from(chips);
@@ -201,17 +210,19 @@ pub fn draw(app: &mut App, frame: &mut Frame, area: Rect) {
             Line::styled(fit(&title.name, usize::from(card_width)), style),
             caption,
         );
-        let mut languages: Vec<&str> = title
+        let mut languages: Vec<Language> = title
             .sources
             .iter()
             .flat_map(|a| app.registry.languages_of(&a.provider))
-            .map(|l| l.code())
+            .copied()
             .collect();
-        languages.sort_unstable();
+        languages.sort_unstable_by_key(|l| l.code());
         languages.dedup();
+        let languages: Vec<&str> = languages.iter().map(|l| theme.flag(*l)).collect();
+        let languages = languages.join(" ");
         let detail = match title.episodes() {
-            Some(n) => format!("{} {} {n} ep", languages.join(" "), theme.symbols.dot),
-            None => languages.join(" "),
+            Some(n) => format!("{languages} {} {n} ep", theme.symbols.dot),
+            None => languages,
         };
         text(
             frame,

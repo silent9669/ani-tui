@@ -26,6 +26,9 @@ pub struct Sources {
     pub moviebox: bool,
     pub kkphim: bool,
     pub vsmov: bool,
+    pub animehay: bool,
+    pub nguonc: bool,
+    pub megaplay: bool,
 }
 
 impl Default for Sources {
@@ -38,12 +41,15 @@ impl Default for Sources {
             moviebox: true,
             kkphim: true,
             vsmov: true,
+            animehay: true,
+            nguonc: true,
+            megaplay: true,
         }
     }
 }
 
 impl Sources {
-    pub fn entries(&mut self) -> [(&'static str, &mut bool); 7] {
+    pub fn entries(&mut self) -> [(&'static str, &mut bool); 10] {
         [
             ("Miruro", &mut self.miruro),
             ("HiAnime", &mut self.hianime),
@@ -52,6 +58,9 @@ impl Sources {
             ("MovieBox", &mut self.moviebox),
             ("KKPhim", &mut self.kkphim),
             ("VSMov", &mut self.vsmov),
+            ("AnimeHay", &mut self.animehay),
+            ("NguonC", &mut self.nguonc),
+            ("MegaPlay", &mut self.megaplay),
         ]
     }
 }
@@ -189,15 +198,6 @@ pub enum SubtitleLanguage {
     Vietnamese,
 }
 choice!(SubtitleLanguage { English => "English", Vietnamese => "Vietnamese" });
-
-impl SubtitleLanguage {
-    pub fn label_short(self) -> &'static str {
-        match self {
-            Self::English => "EN subtitles",
-            Self::Vietnamese => "VI subtitles",
-        }
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]

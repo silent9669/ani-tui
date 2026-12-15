@@ -2,6 +2,8 @@
 
 use super::home::meta_line;
 use super::widgets::{self, fit, paragraph, poster, poster_columns, text};
+use crate::config::SubtitleLanguage;
+use crate::providers::Language;
 use crate::ui::app::{App, Load};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -152,17 +154,12 @@ pub fn draw(app: &mut App, frame: &mut Frame, area: Rect) {
     let mut source = vec![Span::styled("Source  ", theme.faint())];
     match show.anime() {
         Some(anime) => {
-            let languages: Vec<&str> = app
-                .registry
-                .languages_of(&anime.provider)
-                .iter()
-                .map(|l| l.code())
-                .collect();
-            source.push(Span::styled(anime.provider.clone(), theme.bold()));
+            let languages = theme.languages(app.registry.languages_of(&anime.provider));
             source.push(Span::styled(
-                format!(" {}", languages.join(" ")),
-                theme.accent(),
+                anime.provider.clone(),
+                theme.source(&anime.provider),
             ));
+            source.push(Span::styled(format!(" {languages}"), theme.text_style()));
             let others = show.title.sources.len().saturating_sub(1);
             if others > 0 {
                 source.push(Span::styled(format!("   {others} more  s"), theme.muted()));
@@ -176,11 +173,15 @@ pub fn draw(app: &mut App, frame: &mut Frame, area: Rect) {
             theme.faint(),
         ));
     }
+    let subtitles = match app.config.player.subtitles {
+        SubtitleLanguage::English => Language::English,
+        SubtitleLanguage::Vietnamese => Language::Vietnamese,
+    };
     let settings = format!(
-        "   {} {} {}",
+        "   {} {} {} subtitles",
         app.config.player.audio.label_short(),
         theme.symbols.dot,
-        app.config.player.subtitles.label_short()
+        theme.language(subtitles)
     );
     source.push(Span::styled(settings, theme.faint()));
     frame.render_widget(

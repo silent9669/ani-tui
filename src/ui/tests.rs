@@ -168,7 +168,9 @@ async fn search_merges_sources_and_opens_the_show() {
     assert_eq!(app.results()[0].sources.len(), 2);
     let screen = render(&mut app, 120, 36);
     assert!(screen.contains("1 show"), "{screen}");
-    assert!(screen.contains("EN VI"), "{screen}");
+    assert!(screen.contains("🇺🇸"), "{screen}");
+    assert!(screen.contains("🇻🇳"), "{screen}");
+    assert!(screen.contains("28 ep"), "{screen}");
 
     // The Vietnamese filter keeps it, English too; the grid opens it.
     key(&mut app, KeyCode::Tab);

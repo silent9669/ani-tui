@@ -220,7 +220,17 @@ fn player_bar(app: &App, frame: &mut Frame, area: Rect) {
     } else {
         0.0
     };
-    let mut spans = vec![Span::styled(label, theme.bold()), Span::raw(" ")];
+    let source = playing
+        .anime
+        .as_ref()
+        .map(|a| format!(" {} ", a.provider))
+        .unwrap_or_default();
+    let bar = bar.saturating_sub(width(&source));
+    let mut spans = vec![Span::styled(label, theme.bold())];
+    if let Some(anime) = &playing.anime {
+        spans.push(Span::styled(source, theme.source(&anime.provider)));
+    }
+    spans.push(Span::raw(" "));
     spans.extend(widgets::progress(theme, fraction, bar).spans);
     spans.push(Span::styled(times, theme.muted()));
     frame.render_widget(Line::from(spans), area);
@@ -362,19 +372,16 @@ fn sources(app: &App, frame: &mut Frame, area: Rect) {
         return;
     };
     let height = show.title.sources.len() as u16 + 2 + u16::from(show.finding);
-    let inner = panel(app, frame, area, "Source", 50, height);
+    let inner = panel(app, frame, area, "Source", 58, height);
     let mut lines: Vec<Line> = show
         .title
         .sources
         .iter()
         .enumerate()
         .map(|(index, anime)| {
-            let languages: Vec<&str> = app
-                .registry
-                .languages_of(&anime.provider)
-                .iter()
-                .map(|l| l.code())
-                .collect();
+            let languages = app
+                .theme
+                .languages(app.registry.languages_of(&anime.provider));
             let state = match show.episodes.get(&crate::db::key(anime)) {
                 Some(super::app::Load::Ready(list)) => format!("{} episodes", list.len()),
                 Some(super::app::Load::Failed(_)) => "unavailable".to_string(),
@@ -395,11 +402,29 @@ fn sources(app: &App, frame: &mut Frame, area: Rect) {
             } else {
                 Style::new()
             };
+            let pad = |text: &str, cells: usize| {
+                format!(
+                    "{text}{}",
+                    " ".repeat(cells.saturating_sub(width(text).into()))
+                )
+            };
             Line::from(vec![
-                Span::styled(format!(" {marker} {:<10}", anime.provider), style),
+                Span::styled(format!(" {marker} "), style),
                 Span::styled(
-                    format!(" {:<6}", languages.join(" ")),
-                    if selected { style } else { app.theme.accent() },
+                    pad(&anime.provider, 10),
+                    if selected {
+                        style
+                    } else {
+                        app.theme.source(&anime.provider)
+                    },
+                ),
+                Span::styled(
+                    format!(" {}", pad(&languages, 13)),
+                    if selected {
+                        style
+                    } else {
+                        app.theme.text_style()
+                    },
                 ),
                 Span::styled(
                     format!(" {state:<16}"),

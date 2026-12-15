@@ -2,6 +2,7 @@
 
 use crate::color::{mix, nearest_256, parse_hex};
 use crate::config::{SymbolSet, UiConfig};
+use crate::providers::Language;
 use ratatui::style::{Color, Modifier, Style};
 
 #[derive(Clone, Copy, Debug)]
@@ -36,6 +37,9 @@ pub struct Symbols {
     pub bar_full: &'static str,
     pub bar_empty: &'static str,
     pub spinner: &'static [&'static str],
+    /// Beside the language code; empty where flags cannot be drawn.
+    pub flag_en: &'static str,
+    pub flag_vi: &'static str,
 }
 
 const UNICODE: Symbols = Symbols {
@@ -53,6 +57,8 @@ const UNICODE: Symbols = Symbols {
     bar_full: "━",
     bar_empty: "─",
     spinner: &["◐", "◓", "◑", "◒"],
+    flag_en: "\u{1f1fa}\u{1f1f8}",
+    flag_vi: "\u{1f1fb}\u{1f1f3}",
 };
 
 const NERD: Symbols = Symbols {
@@ -82,6 +88,8 @@ const ASCII: Symbols = Symbols {
     bar_full: "=",
     bar_empty: "-",
     spinner: &["|", "/", "-", "\\"],
+    flag_en: "",
+    flag_vi: "",
 };
 
 impl Symbols {
@@ -212,6 +220,56 @@ impl Theme {
         }
     }
 
+    /// The language's flag, or its code where flags cannot be drawn.
+    pub fn flag(&self, language: Language) -> &'static str {
+        match language {
+            Language::English if !self.symbols.flag_en.is_empty() => self.symbols.flag_en,
+            Language::Vietnamese if !self.symbols.flag_vi.is_empty() => self.symbols.flag_vi,
+            _ => language.code(),
+        }
+    }
+
+    /// A language as its flag and code, like "🇺🇸 EN"; just the code in ASCII.
+    pub fn language(&self, language: Language) -> String {
+        let flag = self.flag(language);
+        if flag == language.code() {
+            language.code().to_string()
+        } else {
+            format!("{flag} {}", language.code())
+        }
+    }
+
+    pub fn languages(&self, languages: &[Language]) -> String {
+        languages
+            .iter()
+            .map(|l| self.language(*l))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Each source's own colour, so the one in use is easy to tell apart.
+    pub fn source(&self, name: &str) -> Style {
+        let color = match name {
+            "Miruro" => Color::Rgb(255, 121, 198),
+            "HiAnime" => Color::Rgb(180, 140, 255),
+            "AniZone" => Color::Rgb(110, 220, 255),
+            "AnimeGG" => Color::Rgb(90, 230, 120),
+            "MovieBox" => Color::Rgb(255, 170, 80),
+            "KKPhim" => Color::Rgb(240, 225, 90),
+            "VSMov" => Color::Rgb(255, 95, 95),
+            "MegaPlay" => Color::Rgb(90, 150, 255),
+            "NguonC" => Color::Rgb(60, 210, 180),
+            "AnimeHay" => Color::Rgb(190, 240, 80),
+            _ => self.accent,
+        };
+        let color = if self.truecolor || !matches!(color, Color::Rgb(..)) {
+            color
+        } else {
+            nearest_256(color)
+        };
+        Style::new().fg(color).add_modifier(Modifier::BOLD)
+    }
+
     pub fn spinner(&self, tick: u64) -> &'static str {
         let frames = self.symbols.spinner;
         frames[(tick as usize / 2) % frames.len()]
@@ -236,11 +294,26 @@ mod tests {
             theme.text,
             theme.muted,
             theme.tint("x"),
+            theme.source("Miruro").fg.unwrap(),
         ] {
             assert!(matches!(color, Color::Indexed(_)), "{color:?}");
         }
         ui.dark_background = false;
         assert_eq!(Theme::new(&ui).bg, Color::Reset);
+    }
+
+    #[test]
+    fn every_source_has_its_own_colour() {
+        let theme = Theme::new(&UiConfig::default());
+        let names = crate::providers::Registry::new(&crate::config::Sources::default()).names();
+        let mut colours: Vec<String> = names
+            .iter()
+            .map(|n| format!("{:?}", theme.source(n).fg))
+            .collect();
+        assert!(!colours.contains(&format!("{:?}", Some(theme.accent))));
+        colours.sort();
+        colours.dedup();
+        assert_eq!(colours.len(), names.len());
     }
 
     #[test]
@@ -259,6 +332,8 @@ mod tests {
             s.right,
             s.bar_full,
             s.bar_empty,
+            s.flag_en,
+            s.flag_vi,
         ]
         .concat()
             + &s.spinner.concat();

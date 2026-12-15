@@ -5,11 +5,14 @@
 //! panic; the others keep working.
 
 pub mod animegg;
+pub mod animehay;
 pub mod anizone;
 pub mod hianime;
 pub mod kkphim;
+pub mod megaplay;
 pub mod miruro;
 pub mod moviebox;
+pub mod nguonc;
 pub mod vsmov;
 
 use crate::config::Sources;
@@ -126,6 +129,9 @@ impl Registry {
         add(sources.moviebox, Arc::new(moviebox::MovieBox::new()));
         add(sources.kkphim, Arc::new(kkphim::KkPhim::new()));
         add(sources.vsmov, Arc::new(vsmov::VsMov::new()));
+        add(sources.animehay, Arc::new(animehay::AnimeHay::new()));
+        add(sources.nguonc, Arc::new(nguonc::NguonC::new()));
+        add(sources.megaplay, Arc::new(megaplay::MegaPlay::new()));
         Self { providers }
     }
 
@@ -190,7 +196,10 @@ mod tests {
         let registry = Registry::new(&Sources::default());
         assert_eq!(
             registry.names(),
-            ["Miruro", "HiAnime", "AniZone", "AnimeGG", "MovieBox", "KKPhim", "VSMov"]
+            [
+                "Miruro", "HiAnime", "AniZone", "AnimeGG", "MovieBox", "KKPhim", "VSMov",
+                "AnimeHay", "NguonC", "MegaPlay"
+            ]
         );
         let sources = Sources {
             hianime: false,
